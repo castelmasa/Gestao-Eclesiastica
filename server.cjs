@@ -25,7 +25,6 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var import_express = __toESM(require("express"), 1);
 var import_path = __toESM(require("path"), 1);
 var import_fs = __toESM(require("fs"), 1);
-var import_vite = require("vite");
 var import_genai = require("@google/genai");
 var import_config = require("dotenv/config");
 var ROBUST_GEMINI_MODELS = [
@@ -557,17 +556,40 @@ O design HTML deve usar estilos inline b\xE1sicos (cores suaves, fontes limpas) 
   });
   const distPath = import_path.default.join(process.cwd(), "dist");
   const distExists = import_fs.default.existsSync(distPath) && import_fs.default.existsSync(import_path.default.join(distPath, "index.html"));
+  let viteMiddleware = null;
+  let viteInstance = null;
+  let viteInitError = null;
+  let viteReadyPromise = null;
   if (process.env.NODE_ENV === "production" && distExists) {
     app.use(import_express.default.static(distPath));
     app.get("*", (_req, res) => {
       res.sendFile(import_path.default.join(distPath, "index.html"));
     });
   } else {
-    const vite = await (0, import_vite.createServer)({
-      server: { middlewareMode: true, hmr: false },
-      appType: "spa"
+    viteReadyPromise = import("vite").then(
+      ({ createServer: createViteServer }) => createViteServer({
+        server: { middlewareMode: true, hmr: false, ws: false },
+        appType: "spa"
+      })
+    ).then((vite) => {
+      viteInstance = vite;
+      viteMiddleware = vite.middlewares;
+    }).catch((err) => {
+      viteInitError = err instanceof Error ? err : new Error(String(err));
+      console.error("Failed to initialize Vite dev server:", viteInitError);
     });
-    app.use(vite.middlewares);
+    app.use(async (req, res, next) => {
+      if (!viteMiddleware && viteReadyPromise) {
+        await viteReadyPromise;
+      }
+      if (viteInitError) {
+        return res.status(500).send("Vite initialization error: " + viteInitError.message);
+      }
+      if (viteMiddleware) {
+        return viteMiddleware(req, res, next);
+      }
+      return next();
+    });
   }
   const server = app.listen(PORT, HOST, () => {
     console.log(`Server running on http://${HOST}:${PORT}`);
@@ -578,12 +600,27 @@ O design HTML deve usar estilos inline b\xE1sicos (cores suaves, fontes limpas) 
     } else {
       console.error("Server error:", err);
     }
+    process.exit(1);
   });
-  const cleanup = () => {
+  let isShuttingDown = false;
+  const cleanup = async () => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
     console.log("Shutting down server gracefully...");
-    server.close(() => {
+    const forceExitTimer = setTimeout(() => {
       process.exit(0);
-    });
+    }, 500);
+    forceExitTimer.unref?.();
+    try {
+      server.closeAllConnections?.();
+      server.close(() => {
+      });
+      if (viteInstance && typeof viteInstance.close === "function") {
+        await viteInstance.close();
+      }
+    } catch {
+    }
+    process.exit(0);
   };
   process.on("SIGTERM", cleanup);
   process.on("SIGINT", cleanup);
