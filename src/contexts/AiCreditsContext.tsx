@@ -1,8 +1,9 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
-import { db } from '@/lib/firebase';
-import { doc, onSnapshot, setDoc, getDoc, updateDoc } from 'firebase/firestore';
+import { auth, db } from '@/lib/firebase';
+import { doc, onSnapshot, setDoc, getDoc, updateDoc } from "@/lib/sandboxFirestore";
 import { useAuth } from '@/contexts/AuthContext';
 import { useBranch } from '@/contexts/BranchContext';
+import { isDemoSession } from '@/lib/demoSandbox';
 import { toast } from 'sonner';
 
 export interface AiUsageLogItem {
@@ -16,7 +17,7 @@ export interface AiUsageLogItem {
 
 export interface ChurchAiCredits {
   churchId: string;
-  totalMonthlyLimit: number; // Padrão: 100 créditos gratuitos por mês
+  totalMonthlyLimit: number; // Padrão: 100 créditos gratuitos por mês (10 no modo demonstração)
   usedCredits: number;
   bonusCredits: number;
   currentMonth: string; // Ex: "2026-11"
@@ -38,6 +39,11 @@ interface AiCreditsContextType {
 }
 
 const DEFAULT_MONTHLY_LIMIT = 100;
+const DEMO_MONTHLY_LIMIT = 10;
+
+function getEffectiveLimit(): number {
+  return isDemoSession() ? DEMO_MONTHLY_LIMIT : DEFAULT_MONTHLY_LIMIT;
+}
 
 function getCurrentMonthKey(): string {
   const d = new Date();
@@ -75,16 +81,20 @@ export function AiCreditsProvider({ children }: { children: React.ReactNode }) {
       const cached = localStorage.getItem(`church_ai_credits_${targetChurchId}`);
       if (cached) return JSON.parse(cached);
     } catch {}
-    return { ...defaultCreditsState, churchId: targetChurchId };
+    return { ...defaultCreditsState, totalMonthlyLimit: getEffectiveLimit(), churchId: targetChurchId };
   });
 
   const [isLoading, setIsLoading] = useState(true);
   const [isCreditsModalOpen, setIsCreditsModalOpen] = useState(false);
 
-  // Sincronização em Tempo Real com Firestore
+  // Sincronização em Tempo Real com Firestore (ou Sandbox em Modo Demonstração)
   useEffect(() => {
-    if (!targetChurchId) return;
+    if (!targetChurchId || (!isDemoSession() && (!user || !auth.currentUser))) {
+      setIsLoading(false);
+      return;
+    }
 
+    const effectiveLimit = getEffectiveLimit();
     const docRef = doc(db, 'church_ai_credits', targetChurchId);
     const unsubscribe = onSnapshot(
       docRef,
@@ -107,7 +117,7 @@ export function AiCreditsProvider({ children }: { children: React.ReactNode }) {
             }
             const updated = {
               churchId: targetChurchId,
-              totalMonthlyLimit: data.totalMonthlyLimit ?? DEFAULT_MONTHLY_LIMIT,
+              totalMonthlyLimit: data.totalMonthlyLimit ?? effectiveLimit,
               usedCredits: 0,
               bonusCredits: data.bonusCredits ?? 0,
               currentMonth: monthKey,
@@ -120,7 +130,7 @@ export function AiCreditsProvider({ children }: { children: React.ReactNode }) {
           } else {
             const updated: ChurchAiCredits = {
               churchId: targetChurchId,
-              totalMonthlyLimit: data.totalMonthlyLimit ?? DEFAULT_MONTHLY_LIMIT,
+              totalMonthlyLimit: data.totalMonthlyLimit ?? effectiveLimit,
               usedCredits: data.usedCredits ?? 0,
               bonusCredits: data.bonusCredits ?? 0,
               currentMonth: data.currentMonth || monthKey,
@@ -135,7 +145,7 @@ export function AiCreditsProvider({ children }: { children: React.ReactNode }) {
           // Documento inicial ainda não existe no Firestore: inicializar
           const initialRecord: ChurchAiCredits = {
             churchId: targetChurchId,
-            totalMonthlyLimit: DEFAULT_MONTHLY_LIMIT,
+            totalMonthlyLimit: effectiveLimit,
             usedCredits: 0,
             bonusCredits: 0,
             currentMonth: monthKey,
@@ -158,7 +168,7 @@ export function AiCreditsProvider({ children }: { children: React.ReactNode }) {
     );
 
     return () => unsubscribe();
-  }, [targetChurchId]);
+  }, [targetChurchId, user?.id]);
 
   // Cálculo de Créditos Restantes
   const remainingCredits = useMemo(() => {

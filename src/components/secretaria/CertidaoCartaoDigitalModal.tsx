@@ -41,6 +41,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 import { removeImageBackground, getCachedTransparentLogo } from "@/lib/imageBackgroundRemover";
+import { useBranch } from "@/contexts/BranchContext";
 import jsPDF from "jspdf";
 import { toPng } from "html-to-image";
 
@@ -155,8 +156,21 @@ export function CertidaoCartaoDigitalModal({
   // MODO DE HARMONIZAÇÃO DA LOGO DA IGREJA
   const [logoHarmonyMode, setLogoHarmonyMode] = useState<"accent" | "white" | "original">("accent");
 
-  // Configurações de Liderança e Assinaturas
-  const leadership = useMemo(() => getChurchLeadershipConfig(), []);
+  // Logo Oficial Cadastrado e Liderança dos Parâmetros
+  const { activeBranch, branches } = useBranch();
+  const [configVersion, setConfigVersion] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
+  const leadership = useMemo(() => getChurchLeadershipConfig(activeBranch, branches), [activeBranch, branches, isOpen, configVersion]);
 
   // Dados para Casamento
   const [groomName, setGroomName] = useState("Lucas Gabriel Ferreira");
@@ -164,8 +178,8 @@ export function CertidaoCartaoDigitalModal({
   const [marriageDate, setMarriageDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [marriageRegister, setMarriageRegister] = useState("Livro 03 • Fls. 14 • Termo 182");
   const [marriageWitnesses, setMarriageWitnesses] = useState("Carlos Eduardo & Maria Silva");
-  const [marriagePastor, setMarriagePastor] = useState(leadership.pastorPresidente.name || "Pr. Manoel Messias de Menezes");
-  const [marriageChurch, setMarriageChurch] = useState("Templo Sede • O Brasil para Cristo");
+  const [marriagePastor, setMarriagePastor] = useState(leadership.pastor.name || leadership.pastorPresidente.name || "Pastor Presidente / Titular");
+  const [marriageChurch, setMarriageChurch] = useState(leadership.church.name || "Templo Sede");
 
   // Dados para Apresentação de Crianças
   const [childName, setChildName] = useState("Davi Lucas Ferreira Silva");
@@ -173,15 +187,27 @@ export function CertidaoCartaoDigitalModal({
   const [childPresentationDate, setChildPresentationDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [childParents, setChildParents] = useState("Lucas Gabriel Ferreira e Larissa Mendes");
   const [childGodparents, setChildGodparents] = useState("João Batista & Ana Lúcia Barbosa");
-  const [childPastor, setChildPastor] = useState(leadership.pastorLocal.name || "Pr. Carlito Carvalho Rodrigues");
+  const [childPastor, setChildPastor] = useState(leadership.pastorLocal.name || leadership.pastor.name || "Pastor Local / Titular");
   const [childRegister, setChildRegister] = useState("Livro 02 • Fls. 89 • Registro 405");
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (leadership.pastor.name || leadership.pastorPresidente.name) {
+      setMarriagePastor(leadership.pastor.name || leadership.pastorPresidente.name);
+    }
+    if (leadership.pastorLocal.name || leadership.pastor.name) {
+      setChildPastor(leadership.pastorLocal.name || leadership.pastor.name);
+    }
+    if (leadership.church.name) {
+      setMarriageChurch(leadership.church.name);
+    }
+  }, [isOpen, leadership.pastor.name, leadership.pastorPresidente.name, leadership.pastorLocal.name, leadership.church.name]);
 
   // Dimensões do Cartão em Milímetros (Padrão 86x54mm ajustável)
   const [cardWidthMm, setCardWidthMm] = useState<number>(86);
   const [cardHeightMm, setCardHeightMm] = useState<number>(54);
 
-  // Logo Oficial Cadastrado nos Parâmetros
-  const rawLogoUrl = useMemo(() => getRegisteredChurchLogo(activeBranchName), [activeBranchName]);
+  const rawLogoUrl = useMemo(() => leadership.church.logoUrl || getRegisteredChurchLogo(activeBranch), [leadership.church.logoUrl, activeBranch, isOpen, configVersion]);
   const [cleanLogoUrl, setCleanLogoUrl] = useState<string | null>(() => getCachedTransparentLogo(rawLogoUrl) || null);
 
   // Remove automaticamente qualquer fundo branco/sólido da logo em alta fidelidade
@@ -226,11 +252,13 @@ export function CertidaoCartaoDigitalModal({
 
   const formatIsoDate = (d: string) => {
     if (!d) return "";
-    if (d.includes("-")) {
-      const parts = d.split("-");
+    const trimmed = d.trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+      const iso = trimmed.slice(0, 10);
+      const parts = iso.split("-");
       return `${parts[2]}/${parts[1]}/${parts[0]}`;
     }
-    return d;
+    return trimmed;
   };
 
   const validationCode = useMemo(() => {
@@ -330,17 +358,39 @@ export function CertidaoCartaoDigitalModal({
   // BAIXAR PDF A4 DOBRÁVEL
   const handleDownloadPdf = async () => {
     const el = printableSheetRef.current;
-    if (!el) return;
+    if (!el) {
+      toast.error("Área de impressão do cartão não encontrada.");
+      return;
+    }
 
     setIsExportingPdf(true);
     const toastId = toast.loading("Gerando PDF A4 do Cartão Digital...");
 
     try {
-      const imgData = await toPng(el, {
+      const imgs = Array.from(el.querySelectorAll("img"));
+      imgs.forEach((img) => {
+        const src = img.getAttribute("src") || "";
+        if (/^https?:\/\//i.test(src) && !img.hasAttribute("crossorigin")) {
+          img.setAttribute("crossorigin", "anonymous");
+        }
+      });
+
+      const baseOpts = {
         quality: 0.98,
         pixelRatio: 2,
+        width: el.offsetWidth || 1123,
+        height: el.offsetHeight || 794,
         backgroundColor: "#ffffff",
-      });
+        cacheBust: false,
+      };
+
+      let imgData: string;
+      try {
+        imgData = await toPng(el, baseOpts);
+      } catch (firstErr) {
+        console.warn("toPng Cartão Digital fallback skipFonts:", firstErr);
+        imgData = await toPng(el, { ...baseOpts, skipFonts: true });
+      }
 
       const pdf = new jsPDF({
         orientation: "landscape",
@@ -353,7 +403,7 @@ export function CertidaoCartaoDigitalModal({
       toast.success("PDF baixado com sucesso!", { id: toastId });
     } catch (err) {
       console.error("PDF generation error:", err);
-      toast.error("Falha ao gerar PDF.", { id: toastId });
+      toast.error("Falha ao gerar PDF. Use o botão Imprimir A4.", { id: toastId });
     } finally {
       setIsExportingPdf(false);
     }
@@ -442,6 +492,7 @@ _"Deixai vir a mim as criancinhas e não as impeçais, pois delas é o Reino de 
       <img
         src={src}
         alt="Logo Oficial da Igreja"
+        crossOrigin={/^https?:\/\//i.test(src) ? "anonymous" : undefined}
         style={filterStyle}
       />
     );

@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { exportD3FinancialReportToPdf, exportD3FinancialReportToExcel } from "@/lib/financialExportD3";
+import { getResolvedReportChurchConfig } from "@/lib/churchConfigHelper";
 
 export interface D3Transaction {
   id?: string;
@@ -65,6 +66,7 @@ export function FinancialD3Panel({
   const [selectedBranch, setSelectedBranch] = useState<string>(initialBranch);
   const [chartViewMode, setChartViewMode] = useState<"grouped" | "stacked" | "balance">("grouped");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [exportSortOrder, setExportSortOrder] = useState<"data-desc" | "data-asc" | "nome-asc" | "nome-desc" | "valor-desc" | "valor-asc">("data-desc");
   const [activeHoverData, setActiveHoverData] = useState<any | null>(null);
 
   // Sync with prop
@@ -559,30 +561,52 @@ export function FinancialD3Panel({
 
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
+  const [configVersion, setConfigVersion] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
 
   const churchData = useMemo(() => {
-    const specific = localStorage.getItem(`churchConfig_${selectedBranch}`);
-    const globalSaved = localStorage.getItem("churchConfig");
-    if (specific) {
-      try { return JSON.parse(specific); } catch (e) {}
-    }
-    if (globalSaved) {
-      try { return JSON.parse(globalSaved); } catch (e) {}
-    }
-    return {
-      nome: "Igreja Evangélica Pentecostal O Brasil para Cristo",
-      endereco: "Rua Bartolomeu Bueno, Nº 629",
-      cidade: "Valparaíso - SP",
-      cnpj: "51.105.484/0001-74",
-      pastorTitular: "Pr. Samuel de Oliveira",
-      tesoureiro1: "Carlos Roberto"
-    };
-  }, [selectedBranch]);
+    return getResolvedReportChurchConfig(selectedBranch, branches);
+  }, [selectedBranch, branches, configVersion]);
 
   const activeBranchName = useMemo(() => {
     if (selectedBranch === "all") return "Todas as Congregações";
     return branches.find(b => b.id === selectedBranch)?.name || selectedBranch;
   }, [selectedBranch, branches]);
+
+  const sortedExportTransactions = useMemo(() => {
+    const resolveDateMs = (rawDate: any) => {
+      if (!rawDate) return 0;
+      if (rawDate?.toDate) return rawDate.toDate().getTime();
+      const parsed = new Date(rawDate);
+      return isNaN(parsed.getTime()) ? 0 : parsed.getTime();
+    };
+    return [...filteredTransactions].sort((a, b) => {
+      if (exportSortOrder === "data-asc") return resolveDateMs(a.date) - resolveDateMs(b.date);
+      if (exportSortOrder === "nome-asc") return (a.description || a.category || "").localeCompare(b.description || b.category || "", "pt-BR", { sensitivity: "base" });
+      if (exportSortOrder === "nome-desc") return (b.description || b.category || "").localeCompare(a.description || a.category || "", "pt-BR", { sensitivity: "base" });
+      if (exportSortOrder === "valor-desc") return (Number(b.amount) || 0) - (Number(a.amount) || 0);
+      if (exportSortOrder === "valor-asc") return (Number(a.amount) || 0) - (Number(b.amount) || 0);
+      return resolveDateMs(b.date) - resolveDateMs(a.date);
+    });
+  }, [filteredTransactions, exportSortOrder]);
+
+  const sortedExportCategories = useMemo(() => {
+    return [...categoryBreakdown].sort((a, b) => {
+      if (exportSortOrder === "nome-asc") return a.category.localeCompare(b.category, "pt-BR", { sensitivity: "base" });
+      if (exportSortOrder === "nome-desc") return b.category.localeCompare(a.category, "pt-BR", { sensitivity: "base" });
+      if (exportSortOrder === "valor-asc") return a.total - b.total;
+      return b.total - a.total;
+    });
+  }, [categoryBreakdown, exportSortOrder]);
 
   const handleExportPDF = async () => {
     setIsExportingPdf(true);
@@ -590,10 +614,11 @@ export function FinancialD3Panel({
       toast.info("Processando gráficos D3 e gerando relatório executivo em PDF...");
       await exportD3FinancialReportToPdf({
         monthlyData,
-        categoryBreakdown,
+        categoryBreakdown: sortedExportCategories,
         totals,
-        transactions: filteredTransactions,
+        transactions: sortedExportTransactions,
         selectedYear,
+        branchId: selectedBranch,
         branchName: activeBranchName,
         churchInfo: churchData,
         mainChartSvg: mainChartSvgRef.current,
@@ -614,9 +639,9 @@ export function FinancialD3Panel({
       toast.info("Consolidando dados D3 e gerando planilha Excel...");
       exportD3FinancialReportToExcel({
         monthlyData,
-        categoryBreakdown,
+        categoryBreakdown: sortedExportCategories,
         totals,
-        transactions: filteredTransactions,
+        transactions: sortedExportTransactions,
         selectedYear,
         branchName: activeBranchName,
         churchInfo: churchData
@@ -770,6 +795,24 @@ export function FinancialD3Panel({
                   {availableCategories.map(cat => (
                     <SelectItem key={cat} value={cat}>{cat}</SelectItem>
                   ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Print / Export Order */}
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-muted-foreground">Ordem de Impressão:</span>
+              <Select value={exportSortOrder} onValueChange={(v: any) => setExportSortOrder(v)}>
+                <SelectTrigger className="w-[175px] h-8 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="data-desc">Data (Mais recente)</SelectItem>
+                  <SelectItem value="data-asc">Data (Mais antiga)</SelectItem>
+                  <SelectItem value="nome-asc">Descrição / Nome (A - Z)</SelectItem>
+                  <SelectItem value="nome-desc">Descrição / Nome (Z - A)</SelectItem>
+                  <SelectItem value="valor-desc">Maior Valor (R$)</SelectItem>
+                  <SelectItem value="valor-asc">Menor Valor (R$)</SelectItem>
                 </SelectContent>
               </Select>
             </div>

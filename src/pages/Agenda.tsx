@@ -14,12 +14,12 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { toast } from "sonner"
 import { logAction } from "@/lib/audit"
-import { useAuth } from "@/contexts/AuthContext"
+import { useAuth, isRestrictedNewUser } from "@/contexts/AuthContext"
 import { useBranch } from "@/contexts/BranchContext"
 import { matchesBranch } from "@/lib/branchUtils"
 import { db } from "@/lib/firebase"
 import { logCriticalError } from "@/lib/errorLogger"
-import { collection, onSnapshot, query, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, orderBy } from "firebase/firestore"
+import { collection, onSnapshot, query, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, orderBy } from "@/lib/sandboxFirestore"
 import { Badge } from "@/components/ui/badge";
 import { parseFirestoreDate } from "@/lib/dateUtils";
 import { normalizeUTF8 } from "@/lib/unicodeUtils";
@@ -67,6 +67,8 @@ import { GestaoEscalasModal } from "@/components/agenda/GestaoEscalasModal";
 
 export function Agenda() {
   const { user } = useAuth();
+  const isNovoUsuario = isRestrictedNewUser(user);
+  const canManageAgenda = Boolean(user && !isNovoUsuario);
   const { activeBranch, branches, activeBranchName } = useBranch();
   const [events, setEvents] = useState<any[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -132,26 +134,32 @@ export function Agenda() {
       setIsLoading(false);
     });
 
-    const membersUnsub = onSnapshot(collection(db, 'members'), (snapshot) => {
-      setMembers(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
-    }, () => {
-      const saved = localStorage.getItem('churchMembers');
-      if (saved) {
-        try { setMembers(JSON.parse(saved)); } catch (e) {}
-      }
-    });
+    let membersUnsub = () => {};
+    if (canManageAgenda) {
+      membersUnsub = onSnapshot(collection(db, 'members'), (snapshot) => {
+        setMembers(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+      }, () => {
+        const saved = localStorage.getItem('churchMembers');
+        if (saved) {
+          try { setMembers(JSON.parse(saved)); } catch (e) {}
+        }
+      });
+    } else {
+      setMembers([]);
+    }
 
     return () => {
       unsubscribe();
       membersUnsub();
     };
-  }, []);
+  }, [canManageAgenda]);
 
   const filteredEvents = useMemo(() => {
     return events.filter(e => matchesBranch(e, activeBranch, branches));
   }, [events, activeBranch, branches]);
 
   const handleSelectSlot = (slotInfo: { start: Date, end: Date }) => {
+    if (!canManageAgenda) return;
     setStartDate(format(slotInfo.start, 'yyyy-MM-dd'));
     setEndDate(format(slotInfo.start, 'yyyy-MM-dd')); // default to same day
     setStartTime("19:00");
@@ -181,6 +189,7 @@ export function Agenda() {
 
   const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageAgenda) return;
     try {
       const startDateTime = new Date(`${startDate}T${startTime}`);
       const endDateTime = new Date(`${endDate}T${endTime}`);
@@ -231,7 +240,7 @@ export function Agenda() {
   };
 
   const handleDeleteEvent = async () => {
-    if (!selectedEvent) return;
+    if (!canManageAgenda || !selectedEvent) return;
     if (confirm("Tem certeza que deseja excluir este evento?")) {
       try {
         await deleteDoc(doc(db, 'events', selectedEvent.id));
@@ -328,25 +337,27 @@ export function Agenda() {
         } 
         description="Planejamento elegante e oficial de cultos, ensaios, reuniões e eventos da congregação."
         action={
-          <div className="flex items-center gap-2 flex-wrap">
-            <Button 
-              onClick={() => setIsEscalasOpen(true)} 
-              variant="outline" 
-              className="bg-white/10 text-white hover:bg-white/20 border-white/30 font-semibold px-4 shadow-xs"
-            >
-              <Users className="mr-2 h-4 w-4" /> Escalas de Voluntários
-            </Button>
-            <Button 
-              onClick={() => setIsNewTypeModalOpen(true)} 
-              variant="outline" 
-              className="bg-white/10 text-white hover:bg-white/20 border-white/30 font-semibold px-3 shadow-xs"
-            >
-              <Plus className="mr-1.5 h-4 w-4" /> Novo Tipo de Evento
-            </Button>
-            <Button onClick={() => { handleSelectSlot({ start: new Date(), end: new Date() }); }} className="bg-white text-blue-600 hover:bg-slate-100 font-semibold px-5 shadow-md">
-              <Plus className="mr-2 h-4 w-4" /> Agendar Evento
-            </Button>
-          </div>
+          canManageAgenda ? (
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button 
+                onClick={() => setIsEscalasOpen(true)} 
+                variant="outline" 
+                className="bg-white/10 text-white hover:bg-white/20 border-white/30 font-semibold px-4 shadow-xs"
+              >
+                <Users className="mr-2 h-4 w-4" /> Escalas de Voluntários
+              </Button>
+              <Button 
+                onClick={() => setIsNewTypeModalOpen(true)} 
+                variant="outline" 
+                className="bg-white/10 text-white hover:bg-white/20 border-white/30 font-semibold px-3 shadow-xs"
+              >
+                <Plus className="mr-1.5 h-4 w-4" /> Novo Tipo de Evento
+              </Button>
+              <Button onClick={() => { handleSelectSlot({ start: new Date(), end: new Date() }); }} className="bg-white text-blue-600 hover:bg-slate-100 font-semibold px-5 shadow-md">
+                <Plus className="mr-2 h-4 w-4" /> Agendar Evento
+              </Button>
+            </div>
+          ) : undefined
         }
       />
 
@@ -412,8 +423,8 @@ export function Agenda() {
                 startAccessor="start"
                 endAccessor="end"
                 style={{ height: '100%' }}
-                selectable
-                onSelectSlot={handleSelectSlot}
+                selectable={canManageAgenda}
+                onSelectSlot={canManageAgenda ? handleSelectSlot : undefined}
                 onSelectEvent={handleSelectEvent}
                 eventPropGetter={eventStyleGetter}
                 views={['month', 'week', 'day', 'agenda']}
@@ -442,8 +453,12 @@ export function Agenda() {
         <DialogContent className="w-[95vw] sm:max-w-[560px] p-0 overflow-hidden rounded-2xl">
           <div className="bg-muted/40 border-b px-6 py-4 flex justify-between items-center">
              <div>
-               <DialogTitle className="text-xl font-bold">{selectedEvent ? 'Editar Evento' : 'Novo Evento'}</DialogTitle>
-               <DialogDescription>Preencha os detalhes da programação na agenda.</DialogDescription>
+               <DialogTitle className="text-xl font-bold">
+                 {!canManageAgenda ? 'Detalhes do Evento' : selectedEvent ? 'Editar Evento' : 'Novo Evento'}
+               </DialogTitle>
+               <DialogDescription>
+                 {!canManageAgenda ? 'Visualização da programação oficial na agenda.' : 'Preencha os detalhes da programação na agenda.'}
+               </DialogDescription>
              </div>
           </div>
           <form onSubmit={handleSaveEvent} className="p-6 space-y-4">
@@ -455,13 +470,14 @@ export function Agenda() {
                 value={title} 
                 onChange={e => setTitle(e.target.value)} 
                 required 
+                disabled={!canManageAgenda}
                 className="bg-background"
               />
             </div>
             
             <div className="space-y-1.5">
               <Label className="text-foreground font-semibold text-xs">Igreja / Congregação</Label>
-              <Select value={eventBranch} onValueChange={setEventBranch}>
+              <Select value={eventBranch} onValueChange={setEventBranch} disabled={!canManageAgenda}>
                 <SelectTrigger className="bg-background">
                   <SelectValue placeholder="Selecione a congregação" />
                 </SelectTrigger>
@@ -477,19 +493,21 @@ export function Agenda() {
                <div className="space-y-1.5">
                  <div className="flex items-center justify-between">
                    <Label className="text-foreground font-semibold text-xs">Tipo de Evento</Label>
-                   <Button
-                     type="button"
-                     variant="ghost"
-                     size="sm"
-                     onClick={() => setIsNewTypeModalOpen(true)}
-                     className="h-5 px-1.5 text-[11px] text-primary hover:bg-primary/10 font-semibold"
-                   >
-                     <Plus className="w-3 h-3 mr-0.5" /> Novo Tipo
-                   </Button>
+                   {canManageAgenda && (
+                     <Button
+                       type="button"
+                       variant="ghost"
+                       size="sm"
+                       onClick={() => setIsNewTypeModalOpen(true)}
+                       className="h-5 px-1.5 text-[11px] text-primary hover:bg-primary/10 font-semibold"
+                     >
+                       <Plus className="w-3 h-3 mr-0.5" /> Novo Tipo
+                     </Button>
+                   )}
                  </div>
-                 <Select value={eventType} onValueChange={(val) => {
+                 <Select value={eventType} disabled={!canManageAgenda} onValueChange={(val) => {
                    if (val === '__add_new__') {
-                     setIsNewTypeModalOpen(true);
+                     if (canManageAgenda) setIsNewTypeModalOpen(true);
                    } else {
                      setEventType(val);
                    }
@@ -506,12 +524,14 @@ export function Agenda() {
                          </div>
                        </SelectItem>
                      ))}
-                     <SelectItem value="__add_new__" className="text-primary font-semibold border-t mt-1">
-                       <div className="flex items-center gap-1.5">
-                         <Plus className="w-3.5 h-3.5" />
-                         <span>+ Cadastrar Novo Tipo...</span>
-                       </div>
-                     </SelectItem>
+                     {canManageAgenda && (
+                       <SelectItem value="__add_new__" className="text-primary font-semibold border-t mt-1">
+                         <div className="flex items-center gap-1.5">
+                           <Plus className="w-3.5 h-3.5" />
+                           <span>+ Cadastrar Novo Tipo...</span>
+                         </div>
+                       </SelectItem>
+                     )}
                    </SelectContent>
                  </Select>
                </div>
@@ -524,6 +544,7 @@ export function Agenda() {
                      placeholder="Templo principal, Sala 2..." 
                      value={location}
                      onChange={e => setLocation(e.target.value)}
+                     disabled={!canManageAgenda}
                    />
                  </div>
                </div>
@@ -532,13 +553,13 @@ export function Agenda() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 bg-muted/40 rounded-xl border border-border/60">
                <div className="space-y-2">
                  <Label className="text-foreground font-semibold text-xs flex items-center gap-1.5"><CalendarDays className="w-3.5 h-3.5 text-primary"/> Início</Label>
-                 <Input type="date" required value={startDate} onChange={e => setStartDate(e.target.value)} className="bg-background text-xs" />
-                 <Input type="time" required value={startTime} onChange={e => setStartTime(e.target.value)} className="bg-background text-xs" />
+                 <Input type="date" required value={startDate} onChange={e => setStartDate(e.target.value)} disabled={!canManageAgenda} className="bg-background text-xs" />
+                 <Input type="time" required value={startTime} onChange={e => setStartTime(e.target.value)} disabled={!canManageAgenda} className="bg-background text-xs" />
                </div>
                <div className="space-y-2">
                  <Label className="text-foreground font-semibold text-xs flex items-center gap-1.5"><Clock className="w-3.5 h-3.5 text-primary"/> Término</Label>
-                 <Input type="date" required value={endDate} onChange={e => setEndDate(e.target.value)} className="bg-background text-xs" />
-                 <Input type="time" required value={endTime} onChange={e => setEndTime(e.target.value)} className="bg-background text-xs" />
+                 <Input type="date" required value={endDate} onChange={e => setEndDate(e.target.value)} disabled={!canManageAgenda} className="bg-background text-xs" />
+                 <Input type="time" required value={endTime} onChange={e => setEndTime(e.target.value)} disabled={!canManageAgenda} className="bg-background text-xs" />
                </div>
             </div>
 
@@ -549,18 +570,23 @@ export function Agenda() {
                 placeholder="Informações adicionais sobre o evento, pregador convidado, tema, etc..."
                 value={description}
                 onChange={e => setDescription(e.target.value)}
+                disabled={!canManageAgenda}
               />
             </div>
 
             <div className="flex justify-between pt-2">
-              {selectedEvent ? (
+              {canManageAgenda && selectedEvent ? (
                  <Button type="button" variant="destructive" size="sm" onClick={handleDeleteEvent}>
                     <Trash2 className="w-4 h-4 mr-1.5"/> Excluir Evento
                  </Button>
               ) : <div></div>}
               <div className="flex gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setIsModalOpen(false)}>Cancelar</Button>
-                <Button type="submit" size="sm" className="bg-primary hover:bg-primary/90 text-white font-semibold">Salvar Evento</Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => setIsModalOpen(false)}>
+                  {canManageAgenda ? 'Cancelar' : 'Fechar'}
+                </Button>
+                {canManageAgenda && (
+                  <Button type="submit" size="sm" className="bg-primary hover:bg-primary/90 text-white font-semibold">Salvar Evento</Button>
+                )}
               </div>
             </div>
           </form>

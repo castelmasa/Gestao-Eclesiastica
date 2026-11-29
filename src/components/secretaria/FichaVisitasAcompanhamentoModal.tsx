@@ -37,6 +37,7 @@ import { toast } from "sonner"
 import jsPDF from "jspdf"
 import autoTable from "jspdf-autotable"
 import { getRegisteredChurchLogo, drawSafeChurchReportHeader } from "@/lib/churchLogoHelper"
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper"
 import { useBranch } from "@/contexts/BranchContext"
 
 export interface VisitRecord {
@@ -68,7 +69,7 @@ export function FichaVisitasAcompanhamentoModal({
   churchData,
   onSaveRecord,
 }: FichaVisitasAcompanhamentoModalProps) {
-  const { activeBranch, activeBranchName } = useBranch()
+  const { activeBranch, branches, activeBranchName } = useBranch()
   const printableRef = useRef<HTMLDivElement>(null)
 
   // Membro selecionado ou modo em branco
@@ -85,7 +86,26 @@ export function FichaVisitasAcompanhamentoModal({
   const [bairro, setBairro] = useState(initialMember?.bairro || "")
   const [cidade, setCidade] = useState(initialMember?.cidade || "Valparaíso - SP")
   const [situacao, setSituacao] = useState(initialMember?.role || "Membro Ativo")
-  const [pastorResponsavel, setPastorResponsavel] = useState(churchData?.pastorTitular || churchData?.pastorPresidente || "Pr. Presidente")
+  const [configVersion, setConfigVersion] = useState(0)
+  React.useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1)
+    window.addEventListener("churchConfigUpdated", refresh)
+    window.addEventListener("storage", refresh)
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh)
+      window.removeEventListener("storage", refresh)
+    }
+  }, [])
+  const leadershipVisitas = useMemo(
+    () => getChurchLeadershipConfig(activeBranch, branches),
+    [activeBranch, branches, isOpen, configVersion]
+  )
+  const [pastorResponsavel, setPastorResponsavel] = useState(leadershipVisitas.pastor.name || churchData?.pastorTitular || churchData?.pastorPresidente || "Pastor Presidente / Titular")
+  React.useEffect(() => {
+    if (isOpen && leadershipVisitas.pastor.name) {
+      setPastorResponsavel(leadershipVisitas.pastor.name)
+    }
+  }, [isOpen, leadershipVisitas.pastor.name])
 
   // Histórico de Visitas (combina os cadastrados no membro com novos)
   const [records, setRecords] = useState<VisitRecord[]>(() => {
@@ -204,8 +224,8 @@ export function FichaVisitasAcompanhamentoModal({
         format: "a4",
       })
 
-      const churchName = churchData?.nomeIgreja || "IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO"
-      const pastorName = churchData?.pastorTitular || pastorResponsavel || "Pastor Titular"
+      const churchName = leadershipVisitas.church.name || churchData?.nomeIgreja || "IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO"
+      const pastorName = leadershipVisitas.pastor.name || pastorResponsavel || churchData?.pastorTitular || "Pastor Presidente / Titular"
 
       // Cabeçalho Oficial
       const headerResult = drawSafeChurchReportHeader(doc, {
@@ -349,6 +369,12 @@ export function FichaVisitasAcompanhamentoModal({
 
       // Assinaturas alinhadas com as margens das tabelas (Largura total 182mm: 14mm a 196mm)
       const sigColW = 76
+      if (leadershipVisitas.pastor.signatureUrl && leadershipVisitas.pastor.signatureUrl.startsWith("data:image")) {
+        try {
+          const fmt = leadershipVisitas.pastor.signatureUrl.includes("jpeg") ? "JPEG" : "PNG";
+          doc.addImage(leadershipVisitas.pastor.signatureUrl, fmt, 120 + sigColW / 2 - 18, curY - 12, 36, 11, undefined, "FAST");
+        } catch {}
+      }
       doc.setDrawColor(80, 80, 80)
       doc.setLineWidth(0.2)
       doc.line(14, curY, 14 + sigColW, curY)

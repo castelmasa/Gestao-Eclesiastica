@@ -39,9 +39,10 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
 import { getRegisteredChurchLogo, drawChurchLogoInPdf } from "@/lib/churchLogoHelper";
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 import { exportToCSV } from "@/lib/exportUtils";
 import { db } from "@/lib/firebase";
-import { collection, onSnapshot, query, where, getDocs } from "firebase/firestore";
+import { collection, onSnapshot, query, where, getDocs } from "@/lib/sandboxFirestore";
 import { useBranch } from "@/contexts/BranchContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { matchesBranch } from "@/lib/branchUtils";
@@ -108,7 +109,7 @@ export function RelatorioDizimistasOfertantes() {
   const [filterBranch, setFilterBranch] = useState<string>("all");
   const [filterMemberStatus, setFilterMemberStatus] = useState<string>("all");
   const [searchTerm, setSearchTerm] = useState("");
-  const [sortBy, setSortBy] = useState<"totalDesc" | "tithesDesc" | "offeringsDesc" | "countDesc" | "nameAsc">("totalDesc");
+  const [sortBy, setSortBy] = useState<"totalDesc" | "totalAsc" | "tithesDesc" | "offeringsDesc" | "countDesc" | "nameAsc" | "nameDesc" | "lastDateDesc" | "lastDateAsc">("totalDesc");
 
   // Selected contributor for detail modal
   const [selectedContributor, setSelectedContributor] = useState<ContributorStat | null>(null);
@@ -415,10 +416,14 @@ export function RelatorioDizimistasOfertantes() {
     // Sort
     return searchFiltered.sort((a, b) => {
       if (sortBy === "totalDesc") return b.totalAmount - a.totalAmount;
+      if (sortBy === "totalAsc") return a.totalAmount - b.totalAmount;
       if (sortBy === "tithesDesc") return b.totalTithes - a.totalTithes;
       if (sortBy === "offeringsDesc") return b.totalOfferings - a.totalOfferings;
       if (sortBy === "countDesc") return b.transactionsCount - a.transactionsCount;
-      if (sortBy === "nameAsc") return a.memberName.localeCompare(b.memberName);
+      if (sortBy === "nameAsc") return a.memberName.localeCompare(b.memberName, "pt-BR", { sensitivity: "base" });
+      if (sortBy === "nameDesc") return b.memberName.localeCompare(a.memberName, "pt-BR", { sensitivity: "base" });
+      if (sortBy === "lastDateDesc") return (b.lastDate || "").localeCompare(a.lastDate || "");
+      if (sortBy === "lastDateAsc") return (a.lastDate || "").localeCompare(b.lastDate || "");
       return 0;
     });
   }, [filteredTransactions, memberMap, members, filterMemberStatus, searchTerm, sortBy]);
@@ -459,7 +464,9 @@ export function RelatorioDizimistasOfertantes() {
         format: "a4"
       });
 
-      const churchName = localStorage.getItem("churchName") || "Igreja Evangélica";
+      const targetBranchId = filterBranch !== "all" ? filterBranch : activeBranch;
+      const leadership = getChurchLeadershipConfig(targetBranchId, branches);
+      const churchName = leadership.church.name || localStorage.getItem("churchName") || "Igreja Evangélica";
       const branchName =
         filterBranch !== "all"
           ? branches.find((b) => b.id === filterBranch)?.name || filterBranch
@@ -471,10 +478,10 @@ export function RelatorioDizimistasOfertantes() {
       doc.setFillColor(30, 41, 59); // Slate-800
       doc.rect(0, 0, 210, 32, "F");
 
-      const churchLogo = getRegisteredChurchLogo(filterBranch !== 'all' ? filterBranch : activeBranch);
+      const churchLogo = leadership.church.logoUrl || getRegisteredChurchLogo(targetBranchId);
       let textX = 14;
       if (churchLogo) {
-        const added = drawChurchLogoInPdf(doc, churchLogo, 14, 5, 22, 22);
+        const added = drawChurchLogoInPdf(doc, churchLogo, 14, 5, 22, 22, targetBranchId);
         if (added) textX = 40;
       }
 
@@ -608,7 +615,8 @@ export function RelatorioDizimistasOfertantes() {
         alternateRowStyles: {
           fillColor: [248, 250, 252]
         },
-        margin: { left: 14, right: 14 },
+        margin: { top: 20, left: 14, right: 14, bottom: 22 },
+        rowPageBreak: "avoid",
         didDrawPage: (data) => {
           // Footer
           const pageCount = doc.getNumberOfPages();
@@ -627,24 +635,49 @@ export function RelatorioDizimistasOfertantes() {
       const pageHeight = doc.internal.pageSize.height;
 
       let sigY = finalY;
-      if (sigY + 30 > pageHeight) {
+      if (sigY + 34 > pageHeight) {
         doc.addPage();
-        sigY = 40;
+        sigY = 38;
       }
+
+      const drawSigImg = (url: string | undefined, centerX: number, lineY: number) => {
+        if (!url || typeof url !== "string" || !url.startsWith("data:image")) return;
+        try {
+          const fmt = url.includes("jpeg") || url.includes("jpg") ? "JPEG" : "PNG";
+          doc.addImage(url, fmt, centerX - 18, lineY - 12, 36, 11, undefined, "FAST");
+        } catch {
+          // ignore
+        }
+      };
+
+      const sigLineY = sigY + 14;
+      drawSigImg(leadership.pastor.signatureUrl, 55, sigLineY);
+      drawSigImg(leadership.tesoureiro.signatureUrl, 155, sigLineY);
 
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.5);
 
-      // Line 1: Pastor
-      doc.line(20, sigY + 12, 90, sigY + 12);
-      doc.setFontSize(8);
+      // Line 1: Pastor (Parâmetros)
+      doc.line(20, sigLineY, 90, sigLineY);
+      doc.setFontSize(8.5);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(15, 23, 42);
+      doc.text((leadership.pastor.name || "Pastor Presidente / Titular").toUpperCase(), 55, sigLineY + 4.5, { align: "center", maxWidth: 68 });
+      doc.setFontSize(7.5);
       doc.setFont("helvetica", "normal");
       doc.setTextColor(71, 85, 105);
-      doc.text("Pastor Presidente / Titular", 35, sigY + 16);
+      doc.text("Pastor Presidente / Titular", 55, sigLineY + 8.5, { align: "center" });
 
-      // Line 2: Tesoureiro
-      doc.line(120, sigY + 12, 190, sigY + 12);
-      doc.text("Tesoureiro(a) / Secretaria Geral", 132, sigY + 16);
+      // Line 2: Tesoureiro (Parâmetros)
+      doc.line(120, sigLineY, 190, sigLineY);
+      doc.setFontSize(8.5);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(15, 23, 42);
+      doc.text((leadership.tesoureiro.name || "1º Tesoureiro(a) Geral").toUpperCase(), 155, sigLineY + 4.5, { align: "center", maxWidth: 68 });
+      doc.setFontSize(7.5);
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(71, 85, 105);
+      doc.text("1º Tesoureiro(a) Geral", 155, sigLineY + 8.5, { align: "center" });
 
       doc.save(`relatorio_dizimistas_ofertantes_${new Date().toISOString().split("T")[0]}.pdf`);
       toast.success("Relatório de Dizimistas e Ofertantes exportado com sucesso em PDF!");
@@ -921,7 +954,7 @@ export function RelatorioDizimistasOfertantes() {
             <div className="space-y-1">
               <label className="text-xs font-medium text-muted-foreground flex items-center gap-1">
                 <Filter className="w-3.5 h-3.5" />
-                Ordenar Por
+                Ordem de Impressão
               </label>
               <Select value={sortBy} onValueChange={(v: any) => setSortBy(v)}>
                 <SelectTrigger className="h-9 text-xs">
@@ -929,10 +962,14 @@ export function RelatorioDizimistasOfertantes() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="totalDesc">Maior Total Acumulado (R$)</SelectItem>
+                  <SelectItem value="totalAsc">Menor Total Acumulado (R$)</SelectItem>
                   <SelectItem value="tithesDesc">Maior Valor em Dízimos</SelectItem>
                   <SelectItem value="offeringsDesc">Maior Valor em Ofertas</SelectItem>
                   <SelectItem value="countDesc">Mais Contribuições (Qtd)</SelectItem>
-                  <SelectItem value="nameAsc">Nome do Membro (A-Z)</SelectItem>
+                  <SelectItem value="nameAsc">Nome do Membro (A - Z)</SelectItem>
+                  <SelectItem value="nameDesc">Nome do Membro (Z - A)</SelectItem>
+                  <SelectItem value="lastDateDesc">Última Contribuição (Mais Recente)</SelectItem>
+                  <SelectItem value="lastDateAsc">Última Contribuição (Mais Antiga)</SelectItem>
                 </SelectContent>
               </Select>
             </div>

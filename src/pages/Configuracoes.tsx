@@ -81,7 +81,7 @@ import emailjs from "@emailjs/browser";
 import { CloudBackupAndExportModal } from "@/components/financeiro/CloudBackupAndExportModal";
 import { logAction } from "@/lib/audit";
 import { executeDbOperation } from "@/lib/firebaseHelper";
-import { collection, getDocs, doc, setDoc, deleteDoc, updateDoc, query, where, orderBy, limit, onSnapshot } from "firebase/firestore";
+import { collection, getDocs, doc, setDoc, deleteDoc, updateDoc, query, where, orderBy, limit, onSnapshot } from "@/lib/sandboxFirestore";
 import { db, secondaryAuth } from "@/lib/firebase";
 import { createUserWithEmailAndPassword } from "firebase/auth";
 import jsPDF from "jspdf";
@@ -507,6 +507,14 @@ export function Configuracoes() {
     if (!name) {
       toast.error("Informe o nome da congregação.");
       return;
+    }
+
+    if (type === "sede") {
+      const existingOtherSede = branches.find(b => b.type === "sede" && b.id !== editingBranch?.id);
+      if (existingOtherSede) {
+        toast.error(`Já existe uma Sede Principal cadastrada ("${existingOtherSede.name}"). Só pode existir uma Sede; cadastre as demais como Filial / Congregação.`);
+        return;
+      }
     }
 
     const branchPayload = {
@@ -2132,7 +2140,16 @@ export function Configuracoes() {
                 Nova Congregação
               </Button>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-4">
+              <div className="p-3.5 rounded-xl border border-primary/20 bg-primary/5 text-xs text-foreground/90 flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <Building2 className="w-5 h-5 text-primary shrink-0" />
+                <div className="space-y-0.5 leading-relaxed">
+                  <p className="font-semibold text-foreground">Estrutura Hierárquica: 1 Sede Principal (Matriz) + Congregações Filiais</p>
+                  <p className="text-muted-foreground">
+                    Existe uma única <strong>Sede Principal</strong> e todas as demais igrejas ficam vinculadas abaixo dela como <strong>Filial / Congregação</strong>. Usuários ligados à Sede (com suas permissões de módulos) podem alternar e consultar todas as congregações; usuários ligados a uma Filial ficam restritos somente à sua congregação.
+                  </p>
+                </div>
+              </div>
               <div className="rounded-xl border border-border/60 overflow-hidden">
                 <Table>
                   <TableHeader className="bg-muted/50">
@@ -3446,14 +3463,17 @@ export function Configuracoes() {
                       <SelectValue placeholder="Sem restrição (Acessa Todas)" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="all">Sem restrição (Todas as Congregações)</SelectItem>
+                      <SelectItem value="all">Sede + Todas as Congregações (Sem restrição)</SelectItem>
                       {branches.map((b) => (
                         <SelectItem key={b.id} value={b.id}>
-                          {b.name}
+                          {b.name}{b.type === "sede" ? " (Sede — Acessa Matriz e Filiais)" : " (Filial — Restrito)"}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                  <p className="text-[11px] text-muted-foreground leading-snug">
+                    Usuários da <strong>Sede</strong> acessam Matriz e Congregações (dentro dos módulos liberados). Usuários de uma <strong>Filial</strong> ficam travados somente nela.
+                  </p>
                 </div>
               </div>
 
@@ -3906,7 +3926,12 @@ export function Configuracoes() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="filial">Filial / Congregação</SelectItem>
-                    <SelectItem value="sede">Sede Principal</SelectItem>
+                    <SelectItem
+                      value="sede"
+                      disabled={Boolean(branches.some(b => b.type === "sede" && b.id !== editingBranch?.id))}
+                    >
+                      Sede Principal {branches.some(b => b.type === "sede" && b.id !== editingBranch?.id) ? "(Já definida)" : ""}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>

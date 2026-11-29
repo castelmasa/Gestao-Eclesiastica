@@ -1,6 +1,7 @@
 import { ref, uploadString, getDownloadURL } from "firebase/storage";
-import { collection, addDoc, getDocs, doc, setDoc, getDoc, deleteDoc, query, orderBy, limit } from "firebase/firestore";
+import { collection, addDoc, getDocs, doc, setDoc, getDoc, deleteDoc, query, orderBy, limit } from "@/lib/sandboxFirestore";
 import { db, storage } from "@/lib/firebase";
+import { isDemoSession } from "@/lib/demoSandbox";
 
 export interface BackupConfig {
   enabled: boolean;
@@ -280,6 +281,35 @@ export async function uploadBackupToFirebaseStorage(
 ): Promise<SystemBackupRecord> {
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
   const storagePath = `backups/${timestamp}_${filename}`;
+
+  if (isDemoSession()) {
+    const demoRecord: SystemBackupRecord = {
+      name: filename,
+      format,
+      destination: "Navegador (Modo Demonstração)",
+      storageUrl: "",
+      storagePath,
+      fileSizeBytes: new Blob([content]).size,
+      membersCount: metadata.membersCount,
+      transactionsCount: metadata.transactionsCount,
+      type: metadata.type,
+      status: "success",
+      createdAt: new Date().toISOString(),
+      createdBy: metadata.userName || "Testador Demonstração",
+    };
+
+    try {
+      const backupsCol = collection(db, "system_backups");
+      const docAdded = await addDoc(backupsCol, demoRecord);
+      demoRecord.id = docAdded.id;
+    } catch {
+      const existing = JSON.parse(localStorage.getItem("church_system_backups") || "[]");
+      existing.unshift({ ...demoRecord, id: `demo_bkp_${Date.now()}` });
+      localStorage.setItem("church_system_backups", JSON.stringify(existing.slice(0, 50)));
+    }
+    return demoRecord;
+  }
+
   const fileRef = ref(storage, storagePath);
 
   const contentType = format === "json" ? "application/json" : "text/csv;charset=utf-8";

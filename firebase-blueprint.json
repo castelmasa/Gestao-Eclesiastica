@@ -204,6 +204,37 @@
         "notes": { "type": "string" }
       },
       "required": ["yearMonth", "isLocked", "lockedAt", "lockedBy"]
+    },
+    "CertificateHistory": {
+      "title": "CertificateHistory",
+      "description": "Record of emitted ecclesiastical certificates for audit and 2nd copy re-issuance",
+      "type": "object",
+      "properties": {
+        "docType": { "type": "string", "enum": ["batismo", "apresentacao", "membrasia", "consagracao", "casamento", "curso"] },
+        "customTitle": { "type": "string", "maxLength": 200 },
+        "candidateName": { "type": "string", "maxLength": 200 },
+        "spouseName": { "type": "string", "maxLength": 200 },
+        "candidateRole": { "type": "string", "maxLength": 150 },
+        "eventDate": { "type": "string", "maxLength": 30 },
+        "candidateBirthDate": { "type": "string", "maxLength": 30 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "actionType": { "type": "string", "enum": ["pdf", "print", "png", "lote"] },
+        "issuedAt": { "type": "string", "format": "date-time" },
+        "issuedBy": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["docType", "candidateName", "issuedAt"]
+    },
+    "CertificatePreset": {
+      "title": "CertificatePreset",
+      "description": "Saved favorite visual style preset (fonts, colors, sizes, background, borders) for certificates",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "docType": { "type": "string", "maxLength": 40 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "createdAt"]
     }
   },
   "firestore": {
@@ -250,6 +281,14 @@
     "closed_financial_months/{id}": {
       "schema": { "$ref": "#/entities/ClosedFinancialMonth" },
       "description": "Records of locked and closed financial accounting months"
+    },
+    "certificate_history/{id}": {
+      "schema": { "$ref": "#/entities/CertificateHistory" },
+      "description": "History of issued ecclesiastical certificates for 2nd copy re-issuance"
+    },
+    "certificate_presets/{id}": {
+      "schema": { "$ref": "#/entities/CertificatePreset" },
+      "description": "Favorite certificate design presets (fonts, colors, borders, backgrounds)"
     }
   }
 }

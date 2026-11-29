@@ -42,10 +42,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { db } from "@/lib/firebase";
-import { collection, addDoc, serverTimestamp } from "firebase/firestore";
+import { collection, addDoc, serverTimestamp } from "@/lib/sandboxFirestore";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { drawSafeChurchReportHeader, drawFinancialReportSignatures, getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
+import { MonthYearPicker } from "@/components/common/MonthYearPicker";
 
 interface Transaction {
   id?: string;
@@ -716,12 +717,12 @@ export function IaFinanceiraModal({
                 </h4>
 
                 <div>
-                  <Label className="text-xs">Mês de Apuração</Label>
-                  <Input
-                    type="month"
+                  <Label className="text-xs mb-1 block">Mês de Apuração</Label>
+                  <MonthYearPicker
                     value={parecerPeriod}
-                    onChange={(e) => setParecerPeriod(e.target.value)}
-                    className="h-8 text-xs mt-1"
+                    onChange={setParecerPeriod}
+                    className="w-full"
+                    triggerClassName="h-8 text-xs"
                   />
                 </div>
 

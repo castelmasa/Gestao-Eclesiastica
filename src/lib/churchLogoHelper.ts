@@ -3,51 +3,84 @@
  * cabeçalhos timbrados seguros com contenção de margem e assinaturas para relatórios (jsPDF).
  */
 import type { jsPDF } from "jspdf"
+import { isDemoSession, getDemoChurchName } from "./demoSandbox"
 
-export const DEFAULT_OFFICIAL_CHURCH_LOGO = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80"><circle cx="36" cy="40" r="32" fill="%230f172a"/><path d="M22 40 L 50 24 L 38 56 Z" fill="%23ffffff"/><text x="76" y="28" font-family="sans-serif" font-size="12" font-weight="bold" fill="%230f172a">Igreja</text><text x="76" y="46" font-family="sans-serif" font-size="15" font-weight="900" fill="%230f172a">Brasil</text><text x="76" y="66" font-family="sans-serif" font-size="18" font-weight="900" fill="%23b91c1c">CRISTO</text></svg>`;
+export const DEFAULT_OFFICIAL_CHURCH_LOGO = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect x="4" y="4" width="72" height="72" rx="16" fill="%230c2854"/><path d="M40 16 V56 M26 30 H54" stroke="%23cca028" stroke-width="6" stroke-linecap="round"/><path d="M22 60 H58" stroke="%23ffffff" stroke-width="4" stroke-linecap="round" opacity="0.85"/></svg>`;
+
+export const DEFAULT_DEMO_CHURCH_LOGO = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80"><rect x="4" y="8" width="64" height="64" rx="14" fill="%230f172a"/><path d="M36 20 V60 M22 34 H50" stroke="%23cca028" stroke-width="6" stroke-linecap="round"/><text x="78" y="34" font-family="sans-serif" font-size="13" font-weight="bold" fill="%230f172a">IGREJA</text><text x="78" y="54" font-family="sans-serif" font-size="14" font-weight="900" fill="%23059669">MODELO</text></svg>`;
+
+const LEGACY_BRASIL_CRISTO_MARKER = "Igreja</text><text";
+
+/**
+ * Detecta se uma URL de logo é apenas um placeholder/fallback padrão do código
+ * (ex: o SVG antigo 'Igreja Brasil CRISTO' ou placeholders genéricos), para nunca
+ * sobrescrever o logotipo real configurado em Parâmetros.
+ */
+export function isFallbackDefaultLogo(url: string | null | undefined): boolean {
+  if (!url || typeof url !== "string") return true;
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  if (trimmed === DEFAULT_OFFICIAL_CHURCH_LOGO || trimmed === DEFAULT_DEMO_CHURCH_LOGO) {
+    return true;
+  }
+  if (trimmed.startsWith("data:image/svg+xml")) {
+    if (
+      trimmed.includes(LEGACY_BRASIL_CRISTO_MARKER) ||
+      (trimmed.includes("Brasil") && trimmed.includes("CRISTO")) ||
+      (trimmed.includes("IGREJA") && trimmed.includes("MODELO"))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function getRegisteredChurchLogo(activeBranchId?: string): string {
+  const defaultFallback = isDemoSession() ? DEFAULT_DEMO_CHURCH_LOGO : DEFAULT_OFFICIAL_CHURCH_LOGO;
   try {
     if (typeof window === "undefined" || !window.localStorage) {
-      return DEFAULT_OFFICIAL_CHURCH_LOGO;
+      return defaultFallback;
     }
 
-    // 1. Tenta da congregação ativa se informada
+    // 1. Tenta da congregação ativa se informada (somente se for um logo real cadastrado)
     if (activeBranchId && activeBranchId !== "sede" && activeBranchId !== "all") {
       const branchRaw = localStorage.getItem(`churchConfig_${activeBranchId}`);
       if (branchRaw) {
         try {
           const parsed = JSON.parse(branchRaw);
           const logo = parsed.logoDataUrl || parsed.logoUrl || parsed.logo;
-          if (logo && typeof logo === "string" && logo.trim().length > 0) {
+          if (logo && typeof logo === "string" && !isFallbackDefaultLogo(logo)) {
             return logo;
           }
         } catch {}
       }
     }
 
-    // 2. Tenta da configuração global da Igreja (Sede)
+    // 2. Tenta da configuração global da Igreja / Parâmetros (Sede)
     const globalRaw = localStorage.getItem("churchConfig");
     if (globalRaw) {
       try {
         const parsed = JSON.parse(globalRaw);
         const logo = parsed.logoDataUrl || parsed.logoUrl || parsed.logo;
-        if (logo && typeof logo === "string" && logo.trim().length > 0) {
+        if (logo && typeof logo === "string" && !isFallbackDefaultLogo(logo)) {
           return logo;
         }
       } catch {}
     }
 
     // 3. Tenta chaves diretas salvas
-    const directLogo =
-      localStorage.getItem("churchLogoDataUrl") ||
-      localStorage.getItem("church_logo") ||
-      localStorage.getItem("churchLogo");
-    if (directLogo && typeof directLogo === "string" && directLogo.trim().length > 0) {
-      return directLogo;
+    const directCandidates = [
+      localStorage.getItem("churchLogoDataUrl"),
+      localStorage.getItem("church_logo"),
+      localStorage.getItem("churchLogo")
+    ];
+    for (const candidate of directCandidates) {
+      if (candidate && typeof candidate === "string" && !isFallbackDefaultLogo(candidate)) {
+        return candidate;
+      }
     }
 
-    // 4. Varre qualquer outra congregação cadastrada que tenha logo salvo
+    // 4. Varre qualquer outra congregação cadastrada que tenha logo real salvo
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       if (k && k.startsWith("churchConfig_")) {
@@ -56,7 +89,7 @@ export function getRegisteredChurchLogo(activeBranchId?: string): string {
           if (raw) {
             const p = JSON.parse(raw);
             const l = p.logoDataUrl || p.logoUrl || p.logo;
-            if (l && typeof l === "string" && l.trim().length > 0) {
+            if (l && typeof l === "string" && !isFallbackDefaultLogo(l)) {
               return l;
             }
           }
@@ -70,8 +103,9 @@ export function getRegisteredChurchLogo(activeBranchId?: string): string {
       try {
         const parsed = JSON.parse(logosRaw);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const active = parsed.find((l: any) => l.active) || parsed[0];
-          if (active?.dataUrl && typeof active.dataUrl === "string" && active.dataUrl.trim().length > 0) {
+          const active = parsed.find((l: any) => l.active && !isFallbackDefaultLogo(l?.dataUrl)) ||
+            parsed.find((l: any) => !isFallbackDefaultLogo(l?.dataUrl));
+          if (active?.dataUrl && typeof active.dataUrl === "string") {
             return active.dataUrl;
           }
         }
@@ -81,8 +115,8 @@ export function getRegisteredChurchLogo(activeBranchId?: string): string {
     console.warn("Erro ao buscar logo da igreja:", err);
   }
 
-  // Fallback institucional oficial garantido
-  return DEFAULT_OFFICIAL_CHURCH_LOGO;
+  // Fallback institucional padrão quando nenhum logo foi carregado em Parâmetros
+  return defaultFallback;
 }
 
 /**
@@ -95,19 +129,30 @@ export function drawChurchLogoInPdf(
   x: number,
   y: number,
   width: number,
-  height: number
+  height: number,
+  activeBranchId?: string
 ): boolean {
-  const effective = logoUrl || getRegisteredChurchLogo();
+  const registered = getRegisteredChurchLogo(activeBranchId);
+  const effective =
+    logoUrl && !isFallbackDefaultLogo(logoUrl)
+      ? logoUrl
+      : registered;
   if (!effective || typeof effective !== "string") {
     return false;
   }
 
   try {
-    if (effective.startsWith("data:image/png") || effective.startsWith("data:image/jpeg") || effective.startsWith("data:image/jpg") || effective.startsWith("data:image/webp")) {
+    const lower = effective.toLowerCase();
+    if (
+      lower.startsWith("data:image/png") ||
+      lower.startsWith("data:image/jpeg") ||
+      lower.startsWith("data:image/jpg") ||
+      lower.startsWith("data:image/webp")
+    ) {
       let format = "PNG";
-      if (effective.startsWith("data:image/jpeg") || effective.startsWith("data:image/jpg")) {
+      if (lower.startsWith("data:image/jpeg") || lower.startsWith("data:image/jpg")) {
         format = "JPEG";
-      } else if (effective.startsWith("data:image/webp")) {
+      } else if (lower.startsWith("data:image/webp")) {
         format = "WEBP";
       }
       doc.addImage(effective, format, x, y, width, height, undefined, "FAST");
@@ -145,23 +190,30 @@ export function drawSafeChurchReportHeader(
   const pageWidth = doc.internal.pageSize.getWidth() // 210mm
   const maxRightX = pageWidth - rightMargin // 196mm
 
-  const rawChurchName = options.churchData?.nome || "IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO"
+  const isDemo = isDemoSession();
+  const rawChurchName = options.churchData?.nome || (isDemo ? getDemoChurchName() : "IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO");
   const branchLabel = options.activeBranchName || "Sede"
   const address = options.churchData?.endereco
-    ? `${options.churchData.endereco} - ${options.churchData?.cidade || "Valparaíso - SP"}`
-    : "Valparaíso - SP"
+    ? `${options.churchData.endereco}${options.churchData?.cidade ? ` - ${options.churchData.cidade}` : ""}`
+    : (isDemo ? (options.churchData?.cidade || "Modo Demonstração") : "Valparaíso - SP")
   const cnpj = options.churchData?.cnpj ? `CNPJ: ${options.churchData.cnpj}` : ""
 
-  const logoUrl = options.churchData?.logoDataUrl || getRegisteredChurchLogo(options.activeBranchId)
+  const explicitLogo = options.churchData?.logoDataUrl;
+  const logoUrl =
+    explicitLogo && !isFallbackDefaultLogo(explicitLogo)
+      ? explicitLogo
+      : getRegisteredChurchLogo(options.activeBranchId);
   let textX = leftMargin
+  let logoAdded = false;
 
   // Desenha logo se disponível
   if (logoUrl) {
     const logoW = 20
     const logoH = 18
-    const added = drawChurchLogoInPdf(doc, logoUrl, leftMargin, topY, logoW, logoH)
+    const added = drawChurchLogoInPdf(doc, logoUrl, leftMargin, topY, logoW, logoH, options.activeBranchId)
     if (added) {
       textX = leftMargin + logoW + 4 // 38mm
+      logoAdded = true;
     }
   }
 
@@ -210,7 +262,7 @@ export function drawSafeChurchReportHeader(
   }
 
   // Linhas divisórias timbradas A4 (preto sólido + cinza sutil)
-  const lineY = logoUrl ? topY + 20 : topY + 16
+  const lineY = logoAdded ? topY + 20 : topY + 16
   doc.setDrawColor(0, 0, 0)
   doc.setLineWidth(0.6)
   doc.line(leftMargin, lineY, maxRightX, lineY)
@@ -284,11 +336,30 @@ export function drawFinancialReportSignatures(
   preferredY?: number,
   options?: {
     closingDate?: string
+    showClosingDate?: boolean
     city?: string
+    branchId?: string
   }
 ): number {
-  const pageHeight = doc.internal.pageSize.getHeight() // 297mm A4
-  const footerLimit = 274 // Limite seguro antes da linha do rodapé (283mm)
+  const footerLimit = 276 // Limite seguro antes da linha do rodapé (283mm)
+
+  // Carrega fallback direto do módulo Parâmetros (localStorage) se algum campo vier omitido
+  let paramFallback: any = {};
+  try {
+    const rawGlobal = typeof window !== "undefined" ? localStorage.getItem("churchConfig") : null;
+    if (rawGlobal) paramFallback = { ...JSON.parse(rawGlobal) };
+    if (options?.branchId && options.branchId !== "all" && options.branchId !== "sede" && typeof window !== "undefined") {
+      const rawBranch = localStorage.getItem(`churchConfig_${options.branchId}`);
+      if (rawBranch) {
+        const parsedBranch = JSON.parse(rawBranch);
+        for (const [k, v] of Object.entries(parsedBranch)) {
+          if (v !== "" && v !== null && v !== undefined) paramFallback[k] = v;
+        }
+      }
+    }
+  } catch {
+    // fallback silencioso
+  }
 
   // Monta a lista de responsáveis conforme os parâmetros do sistema
   interface Signatory {
@@ -299,15 +370,19 @@ export function drawFinancialReportSignatures(
 
   const signatories: Signatory[] = []
 
-  // 1. Pastor Titular / Presidente
+  // 1. Pastor Titular / Presidente (sempre priorizando Parâmetros)
   const pastorName =
     churchConfig?.pastorTitular?.trim() ||
     churchConfig?.pastorName?.trim() ||
     churchConfig?.pastor?.trim() ||
-    "Pr. Samuel de Oliveira"
+    paramFallback?.pastorTitular?.trim() ||
+    paramFallback?.pastor?.trim() ||
+    "Pastor Presidente / Titular"
   const pastorSig =
     churchConfig?.pastorSignatureUrl ||
     churchConfig?.pastorSignature ||
+    paramFallback?.pastorSignatureUrl ||
+    paramFallback?.pastorSignature ||
     ""
   signatories.push({
     name: pastorName,
@@ -315,16 +390,20 @@ export function drawFinancialReportSignatures(
     signatureUrl: pastorSig
   })
 
-  // 2. 1º Tesoureiro(a)
+  // 2. 1º Tesoureiro(a) (sempre priorizando Parâmetros)
   const tesoureiroName =
     churchConfig?.tesoureiro1?.trim() ||
     churchConfig?.tesoureiro?.trim() ||
     churchConfig?.tesoureiroName?.trim() ||
-    "Carlos Roberto"
+    paramFallback?.tesoureiro1?.trim() ||
+    paramFallback?.tesoureiro?.trim() ||
+    "1º Tesoureiro(a) Geral"
   const tesoureiroSig =
     churchConfig?.tesoureiro1SignatureUrl ||
     churchConfig?.tesoureiroSignatureUrl ||
     churchConfig?.tesoureiroSignature ||
+    paramFallback?.tesoureiro1SignatureUrl ||
+    paramFallback?.tesoureiroSignatureUrl ||
     ""
   signatories.push({
     name: tesoureiroName,
@@ -333,29 +412,51 @@ export function drawFinancialReportSignatures(
   })
 
   // 3. 2º Tesoureiro(a) ou Secretária (se configurados nos parâmetros)
-  if (churchConfig?.tesoureiro2 && churchConfig.tesoureiro2.trim()) {
+  const tesoureiro2Name =
+    churchConfig?.tesoureiro2?.trim() ||
+    paramFallback?.tesoureiro2?.trim() ||
+    ""
+  const secretario1Name =
+    churchConfig?.secretario1?.trim() ||
+    paramFallback?.secretario1?.trim() ||
+    ""
+
+  if (tesoureiro2Name) {
     signatories.push({
-      name: churchConfig.tesoureiro2.trim(),
+      name: tesoureiro2Name,
       cargo: "2º Tesoureiro(a)",
-      signatureUrl: churchConfig?.tesoureiro2SignatureUrl
+      signatureUrl: churchConfig?.tesoureiro2SignatureUrl || paramFallback?.tesoureiro2SignatureUrl
     })
-  } else if (churchConfig?.secretario1 && churchConfig.secretario1.trim()) {
+  } else if (secretario1Name) {
     signatories.push({
-      name: churchConfig.secretario1.trim(),
+      name: secretario1Name,
       cargo: "1º Secretário(a)",
-      signatureUrl: churchConfig?.secretario1SignatureUrl || churchConfig?.secretarySignatureUrl
+      signatureUrl:
+        churchConfig?.secretario1SignatureUrl ||
+        churchConfig?.secretarySignatureUrl ||
+        paramFallback?.secretario1SignatureUrl
     })
   }
 
   const hasAnyDigitalSig = signatories.some(s => s.signatureUrl && s.signatureUrl.startsWith("data:image"))
-  const signatureBlockHeight = hasAnyDigitalSig ? 30 : 25
+  const showClosingDate = Boolean(options?.showClosingDate && options?.closingDate)
+  const closingDateHeight = showClosingDate ? 7 : 0
+  const signatureBlockHeight = (hasAnyDigitalSig ? 27 : 23) + closingDateHeight
 
   let y = preferredY || (footerLimit - signatureBlockHeight)
 
-  // Se o y ultrapassar o espaço disponível na página atual, salta para nova página
+  // Se o bloco completo (Data do Fechamento + Declaração + Assinaturas) não couber, move tudo junto para a próxima página
   if (y + signatureBlockHeight > footerLimit) {
     doc.addPage()
-    y = 35
+    y = 24
+  }
+
+  if (showClosingDate && options?.closingDate) {
+    doc.setFont("helvetica", "normal")
+    doc.setFontSize(9)
+    doc.setTextColor(50, 50, 50)
+    doc.text(`Data do Fechamento: ${options.closingDate}`, 14, y)
+    y += 7
   }
 
   // Declaração formal de idoneidade
@@ -369,7 +470,7 @@ export function drawFinancialReportSignatures(
     { maxWidth: 180, align: "center" }
   )
 
-  const lineY = y + (hasAnyDigitalSig ? 15 : 12)
+  const lineY = y + (hasAnyDigitalSig ? 14 : 11)
   doc.setDrawColor(0, 0, 0)
   doc.setLineWidth(0.4)
 

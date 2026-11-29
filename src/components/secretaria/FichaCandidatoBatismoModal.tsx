@@ -40,6 +40,7 @@ import { toast } from "sonner"
 import jsPDF from "jspdf"
 import autoTable from "jspdf-autotable"
 import { getRegisteredChurchLogo, drawSafeChurchReportHeader } from "@/lib/churchLogoHelper"
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper"
 import { useBranch } from "@/contexts/BranchContext"
 
 export interface CandidatoBatismo {
@@ -105,7 +106,7 @@ export function FichaCandidatoBatismoModal({
   onCandidateSaved,
   initialMember,
 }: FichaCandidatoBatismoModalProps) {
-  const { activeBranch, activeBranchName } = useBranch()
+  const { activeBranch, branches, activeBranchName } = useBranch()
   const printableRef = useRef<HTMLDivElement>(null)
 
   // Estado do Candidato
@@ -137,10 +138,32 @@ export function FichaCandidatoBatismoModal({
   const [parentescoResponsavel, setParentescoResponsavel] = useState("Mãe")
   const [documentoResponsavel, setDocumentoResponsavel] = useState("")
 
+  const [configVersion, setConfigVersion] = useState(0)
+  React.useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1)
+    window.addEventListener("churchConfigUpdated", refresh)
+    window.addEventListener("storage", refresh)
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh)
+      window.removeEventListener("storage", refresh)
+    }
+  }, [])
+
+  const leadershipBatismo = useMemo(
+    () => getChurchLeadershipConfig(activeBranch, branches),
+    [activeBranch, branches, isOpen, configVersion]
+  )
+
   // Dados do Batismo
   const [dataPrevistaBatismo, setDataPrevistaBatismo] = useState("")
   const [localBatismo, setLocalBatismo] = useState("Tanque Batismal - Templo Sede")
-  const [pastorOficiante, setPastorOficiante] = useState(churchData?.pastorTitular || "Pr. Presidente")
+  const [pastorOficiante, setPastorOficiante] = useState(leadershipBatismo.pastor.name || churchData?.pastorTitular || "Pastor Presidente / Titular")
+
+  React.useEffect(() => {
+    if (isOpen && leadershipBatismo.pastor.name) {
+      setPastorOficiante(leadershipBatismo.pastor.name)
+    }
+  }, [isOpen, leadershipBatismo.pastor.name])
   const [livroBatismo, setLivroBatismo] = useState("")
   const [folhaBatismo, setFolhaBatismo] = useState("")
   const [parecerPastoral, setParecerPastoral] = useState<"Apto" | "Em Preparo" | "Pendente">("Apto")
@@ -1080,15 +1103,18 @@ export function FichaCandidatoBatismoModal({
 
                 {/* Assinaturas */}
                 <div className="pt-6 grid grid-cols-2 gap-8 text-center text-xs">
-                  <div>
+                  <div className="flex flex-col justify-end">
                     <div className="border-t border-slate-800 pt-1 font-bold">
                       {nome || "Assinatura do(a) Candidato(a)"}
                     </div>
                     <div className="text-[10px] text-slate-600">Candidato ao Batismo</div>
                   </div>
-                  <div>
-                    <div className="border-t border-slate-800 pt-1 font-bold">
-                      {pastorOficiante || churchData?.pastorTitular || "Pastor Presidente"}
+                  <div className="flex flex-col items-center justify-end">
+                    {(leadershipBatismo.pastor.signatureUrl || churchData?.pastorSignatureUrl) && (
+                      <img src={leadershipBatismo.pastor.signatureUrl || churchData?.pastorSignatureUrl} alt="Assinatura Pastor" className="h-10 w-auto object-contain mb-1" />
+                    )}
+                    <div className="w-full border-t border-slate-800 pt-1 font-bold">
+                      {pastorOficiante || leadershipBatismo.pastor.name || churchData?.pastorTitular || "Pastor Presidente"}
                     </div>
                     <div className="text-[10px] text-slate-600">Pastor Celebrante / Visto da Secretaria</div>
                   </div>

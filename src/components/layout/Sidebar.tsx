@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react"
-import { Link, useLocation } from "react-router-dom"
+import { Link, useLocation, useNavigate } from "react-router-dom"
 import { 
   HelpCircle, 
   LayoutDashboard, 
@@ -28,6 +28,7 @@ import { useAuth } from "@/contexts/AuthContext"
 import { useTheme } from "@/contexts/ThemeContext"
 import { Button } from "@/components/ui/button"
 import { ChurchLogo } from "@/components/ChurchLogo"
+import { closeTransientPopups, hasStaleDomLock, unlockStaleModalLocks } from "@/lib/domLockGuard"
 
 const allNavigation = [
   { name: "Dashboard", href: "/", icon: LayoutDashboard, module: "public", section: "Principal" },
@@ -46,8 +47,9 @@ const allNavigation = [
   { name: "Ajuda", href: "/ajuda", icon: HelpCircle, module: "public", section: "Sistema" },
 ]
 
-export function Sidebar() {
+export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const location = useLocation()
+  const navigate = useNavigate()
   const { user, logout } = useAuth()
   const { theme, setTheme } = useTheme()
   const isAdmin = user?.role?.toLowerCase() === 'administrador'
@@ -138,8 +140,14 @@ export function Sidebar() {
 
   return (
     <div 
+      data-sidebar-root="true"
+      onPointerDownCapture={() => {
+        if (hasStaleDomLock()) {
+          unlockStaleModalLocks(false);
+        }
+      }}
       className={cn(
-        "flex z-10 flex-col border-r border-border bg-card shadow-sm h-screen transition-all duration-200 select-none",
+        "relative z-30 shrink-0 flex flex-col border-r border-border bg-card shadow-sm h-screen transition-all duration-200 select-none pointer-events-auto",
         isCollapsed ? "w-[72px]" : "w-72"
       )}
     >
@@ -199,9 +207,24 @@ export function Sidebar() {
                     <Link
                       key={item.name}
                       to={item.href}
+                      onClick={(e) => {
+                        closeTransientPopups();
+                        unlockStaleModalLocks(true);
+                        onNavigate?.();
+                        if (
+                          e.button === 0 &&
+                          !e.metaKey &&
+                          !e.ctrlKey &&
+                          !e.shiftKey &&
+                          !e.altKey &&
+                          e.defaultPrevented
+                        ) {
+                          navigate(item.href);
+                        }
+                      }}
                       title={isCollapsed ? item.name : undefined}
                       className={cn(
-                        "group relative flex items-center rounded-xl py-2 text-[14px] font-medium transition-all duration-150 ease-in-out",
+                        "group relative flex items-center rounded-xl py-2 text-[14px] font-medium transition-all duration-150 ease-in-out cursor-pointer",
                         isCollapsed ? "justify-center px-0 h-10 w-10 mx-auto" : "px-3",
                         isActive
                           ? "bg-primary text-primary-foreground font-semibold shadow-xs"

@@ -70,8 +70,10 @@ import { QRCodeSVG } from "qrcode.react";
 import { toPng } from "html-to-image";
 import { printDocument, downloadElementAsPdf } from "@/lib/printUtils";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
+import { useBranch } from "@/contexts/BranchContext";
 import { db } from "@/lib/firebase";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { doc, getDoc, setDoc } from "@/lib/sandboxFirestore";
 
 export interface CrachaItem {
   id: string;
@@ -1113,6 +1115,22 @@ export function CrachaVoluntariosModal({
   responsibleRole: initialResponsibleRole = "DIRETOR(A) DO DIACONATO",
   responsibleName: initialResponsibleName
 }: CrachaVoluntariosModalProps) {
+  const { branches } = useBranch();
+  const [configVersion, setConfigVersion] = useState(0);
+  useEffect(() => {
+    const bump = () => setConfigVersion(v => v + 1);
+    window.addEventListener("churchConfigUpdated", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
+  const leadership = useMemo(
+    () => getChurchLeadershipConfig(activeBranchId, branches),
+    [activeBranchId, branches, configVersion, isOpen]
+  );
+
   // Mode: 'single' (customizar e imprimir 1 crachá frente/verso) ou 'batch' (grade de crachás na folha A4)
   const [viewMode, setViewMode] = useState<'single' | 'batch'>('single');
 
@@ -1248,10 +1266,10 @@ export function CrachaVoluntariosModal({
   // Responsável pela Diretoria do Diaconato (igual da escala de voluntários e diáconos)
   const [customResponsibleRole, setCustomResponsibleRole] = useState<string>(initialResponsibleRole);
   const [customResponsibleName, setCustomResponsibleName] = useState<string>(() => {
-    return initialResponsibleName || churchData?.pastorTitular || churchData?.pastor || "Pr. Carlito Carvalho Rodrigues";
+    return initialResponsibleName || leadership.pastor.name || churchData?.pastorTitular || churchData?.pastor || "Pastor Titular";
   });
   const [customChurchFooter, setCustomChurchFooter] = useState<string>(() => {
-    return `${churchData?.nome || "Igreja Evangélica Pentecostal O Brasil para Cristo"} • Secretaria Geral`;
+    return `${leadership.church.name || churchData?.nome || "Igreja Evangélica Pentecostal O Brasil para Cristo"} • Secretaria Geral`;
   });
 
   // Margens de Segurança e Corte (Safe Margin Sliders)
@@ -1671,8 +1689,18 @@ export function CrachaVoluntariosModal({
 
   // Assinatura Oficial do Responsável (Pastor / Diretor) para o Verso do Crachá
   const [customResponsibleSignatureUrl, setCustomResponsibleSignatureUrl] = useState<string | null>(() => {
-    return churchData?.pastorTitularSignatureUrl || churchData?.secretarioSignatureUrl || null;
+    return leadership.pastor.signatureUrl || churchData?.pastorSignatureUrl || churchData?.pastorTitularSignatureUrl || leadership.secretaria.signatureUrl || churchData?.secretario1SignatureUrl || churchData?.secretarioSignatureUrl || null;
   });
+
+  useEffect(() => {
+    if (!initialResponsibleName && leadership.pastor.name) {
+      setCustomResponsibleName(leadership.pastor.name);
+    }
+    const sig = leadership.pastor.signatureUrl || churchData?.pastorSignatureUrl || leadership.secretaria.signatureUrl || null;
+    if (sig) {
+      setCustomResponsibleSignatureUrl(sig);
+    }
+  }, [leadership, initialResponsibleName, churchData]);
   const signatureInputRef = useRef<HTMLInputElement>(null);
 
   // Escala de Zoom da Visualização Geral sem Cortes
@@ -2477,7 +2505,7 @@ export function CrachaVoluntariosModal({
                 fontSize: `${fontSizes.versoSignatureName}px`
               }}
             >
-              {customResponsibleName || "Pr. Carlito Carvalho Rodrigues"}
+              {customResponsibleName || leadership.pastor.name || "Pastor Titular"}
             </span>
           </div>
         </div>

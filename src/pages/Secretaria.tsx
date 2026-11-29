@@ -1,14 +1,15 @@
-import { collection, onSnapshot, doc, addDoc, updateDoc, deleteDoc, serverTimestamp, query, where } from "firebase/firestore";
+import { collection, onSnapshot, doc, addDoc, updateDoc, deleteDoc, serverTimestamp, query, where } from "@/lib/sandboxFirestore";
 import { db, storage } from "@/lib/firebase";
 import { ref, uploadBytesResumable, getDownloadURL, deleteObject } from "firebase/storage";
 import { exportToCSV, exportToXLSX } from "@/lib/exportUtils";
-import { Tooltip, TooltipProvider, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip"
+import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip"
 import React, { useState, useEffect, useMemo } from "react"
 import { Badge } from "@/components/ui/badge"
 import { useLocation, useNavigate } from "react-router-dom"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { PageHeader } from "@/components/layout/PageHeader"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { MetricCard } from "@/components/common/MetricCard"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -17,7 +18,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Plus, Search, Printer, Mail, FileText, Edit, Trash2, MessageCircle, Download, Contact, Info, Sparkles, Camera, Folder, Bell, Award, Building2, QrCode, FolderClock, CheckCircle2, Image as ImageIcon, FilePlus2, Layers, Eye, RefreshCw, Check, User, Droplet, HeartHandshake, CalendarDays, Baby, Barcode, ClipboardList, Users, IdCard, Mic, Brush, Music, BookOpen, Heart, Sliders } from "lucide-react"
+import { Plus, Search, Printer, Mail, FileText, Edit, Trash2, MessageCircle, Download, Contact, Info, Sparkles, Camera, Folder, Bell, Award, Building2, QrCode, FolderClock, CheckCircle2, Image as ImageIcon, FilePlus2, Layers, Eye, RefreshCw, Check, User, Droplet, HeartHandshake, CalendarDays, Baby, Barcode, ClipboardList, Users, IdCard, Mic, Brush, Music, BookOpen, Heart, Sliders, ChevronDown, UserPlus, Cake } from "lucide-react"
 import { BarcodeGenerator, generateBarcodeDataUrl } from "@/components/common/BarcodeGenerator"
 import { QRCodeSVG } from "qrcode.react"
 import QRCode from "qrcode"
@@ -42,6 +43,7 @@ import { cpf as cpfValidator } from 'cpf-cnpj-validator'
 import { useAuth } from "@/contexts/AuthContext"
 import { useBranch } from "@/contexts/BranchContext"
 import { matchesBranch as matchesSystemBranch, isSedeBranch } from "@/lib/branchUtils"
+import { isDemoSession } from "@/lib/demoSandbox"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { CameraCapture } from "@/components/CameraCapture"
 import { SecretariaAlertsBanner } from "@/components/secretaria/SecretariaAlertsBanner"
@@ -67,17 +69,13 @@ import { EbdManagerModal } from "@/components/secretaria/EbdManagerModal"
 import { CertidaoCartaoDigitalModal } from "@/components/secretaria/CertidaoCartaoDigitalModal"
 import { DigitalSignatureField } from "@/components/common/DigitalSignatureField"
 import { printDocument, downloadElementAsPdf } from "@/lib/printUtils"
-import { getRegisteredChurchLogo, drawChurchLogoInPdf, drawSafeChurchReportHeader } from "@/lib/churchLogoHelper"
+import { getRegisteredChurchLogo, drawChurchLogoInPdf, drawSafeChurchReportHeader, isFallbackDefaultLogo } from "@/lib/churchLogoHelper"
+import { getChurchLeadershipConfig, getResolvedReportChurchConfig } from "@/lib/churchConfigHelper"
+import { mergeChurchConfigs } from "@/lib/churchConfigSync"
 import { PieChart, Pie, Cell, Tooltip as RechartsTooltip, ResponsiveContainer, Legend } from 'recharts'
 import { motion } from "motion/react"
-import { MapContainer, TileLayer, Marker, Popup } from "react-leaflet"
-import "leaflet/dist/leaflet.css"
-import L from "leaflet"
 import { Formularios } from "./Formularios"
-
-// Fix leaflet default icon issue
-delete (L.Icon.Default.prototype as any)._getIconUrl;
-L.Icon.Default.mergeOptions({ iconRetinaUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png", iconUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png", shadowUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png" });
+import { MembrosMapTab } from "@/components/secretaria/MembrosMapTab"
 
 
 export const DEFAULT_MEMBER_TEST_DATA = {
@@ -123,8 +121,11 @@ export function Secretaria() {
       try {
         return JSON.parse(saved);
       } catch (e) {
-        return [DEFAULT_MEMBER_TEST_DATA];
+        return isDemoSession() ? [] : [DEFAULT_MEMBER_TEST_DATA];
       }
+    }
+    if (isDemoSession()) {
+      return [];
     }
     try {
       localStorage.setItem("churchMembers", JSON.stringify([DEFAULT_MEMBER_TEST_DATA]));
@@ -160,6 +161,11 @@ export function Secretaria() {
 
     const unsubscribeMembers = onSnapshot(membersQuery, (snapshot) => {
       const fetchedMembers = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      if (isDemoSession()) {
+        setMembers(fetchedMembers);
+        localStorage.setItem("churchMembers", JSON.stringify(fetchedMembers));
+        return;
+      }
       if (fetchedMembers.length > 0) {
         setMembers(fetchedMembers);
         localStorage.setItem("churchMembers", JSON.stringify(fetchedMembers));
@@ -182,7 +188,7 @@ export function Secretaria() {
       if (saved !== null) {
         try { setMembers(JSON.parse(saved)); } catch (e) {}
       } else {
-        setMembers([DEFAULT_MEMBER_TEST_DATA]);
+        setMembers(isDemoSession() ? [] : [DEFAULT_MEMBER_TEST_DATA]);
       }
     });
 
@@ -565,6 +571,7 @@ export function Secretaria() {
   const [reportType, setReportType] = useState('ativos')
   const [reportMonth, setReportMonth] = useState((new Date().getMonth() + 1).toString().padStart(2, '0'))
   const [reportRole, setReportRole] = useState('all')
+  const [reportSortOrder, setReportSortOrder] = useState<'nome-asc' | 'nome-desc' | 'cargo-asc' | 'data-asc' | 'data-desc'>('nome-asc')
   const [cardSelection, setCardSelection] = useState<'all' | 'single' | 'range' | 'selected'>('all')
   const [selectedMemberId, setSelectedMemberId] = useState<string>("")
   const [temporaryPreviewMember, setTemporaryPreviewMember] = useState<any>(null)
@@ -732,11 +739,21 @@ export function Secretaria() {
   };
 
   React.useEffect(() => {
-    const savedData = localStorage.getItem("churchConfig")
-    if (savedData) {
-      setChurchData(JSON.parse(savedData))
+    const loadChurchConfig = () => {
+      try {
+        const resolved = getResolvedReportChurchConfig(activeBranch, branches);
+        setChurchData(resolved);
+      } catch {}
     }
-  }, [])
+
+    loadChurchConfig()
+    window.addEventListener("churchConfigUpdated", loadChurchConfig)
+    window.addEventListener("storage", loadChurchConfig)
+    return () => {
+      window.removeEventListener("churchConfigUpdated", loadChurchConfig)
+      window.removeEventListener("storage", loadChurchConfig)
+    }
+  }, [activeBranch, branches])
 
   useEffect(() => {
     const handleNewRecord = () => {
@@ -766,21 +783,68 @@ export function Secretaria() {
     ? members.find(m => m.id.toString() === selectedMemberId) 
     : (filteredMembers[0] || members[0] || null));
 
+  const sortSecretariaMembers = (items: any[], mode: 'geral' | 'aniversario' = 'geral') => {
+    const getBirthDayNum = (m: any) => {
+      const d = m.dataNascimento || m.birthDate || "";
+      if (d.includes('/')) return parseInt(d.split('/')[0], 10) || 0;
+      if (d.includes('-')) return parseInt(d.split('-')[2], 10) || 0;
+      return 0;
+    };
+    const getBirthIso = (m: any) => {
+      const d = m.dataNascimento || m.birthDate || "";
+      if (!d) return "9999-99-99";
+      if (d.includes('/')) {
+        const [dd, mm, yyyy] = d.split('/');
+        return `${yyyy || '9999'}-${(mm || '99').padStart(2, '0')}-${(dd || '99').padStart(2, '0')}`;
+      }
+      return d;
+    };
+
+    return [...items].sort((a, b) => {
+      const nameA = (a.name || a.nome || "").trim();
+      const nameB = (b.name || b.nome || "").trim();
+
+      if (reportSortOrder === "nome-desc") {
+        return nameB.localeCompare(nameA, 'pt-BR', { sensitivity: 'base' });
+      }
+      if (reportSortOrder === "cargo-asc") {
+        const cmp = (a.role || "Membro").localeCompare(b.role || "Membro", 'pt-BR', { sensitivity: 'base' });
+        return cmp !== 0 ? cmp : nameA.localeCompare(nameB, 'pt-BR', { sensitivity: 'base' });
+      }
+      if (reportSortOrder === "data-asc") {
+        if (mode === "aniversario") {
+          const cmp = getBirthDayNum(a) - getBirthDayNum(b);
+          return cmp !== 0 ? cmp : nameA.localeCompare(nameB, 'pt-BR', { sensitivity: 'base' });
+        }
+        return getBirthIso(a).localeCompare(getBirthIso(b));
+      }
+      if (reportSortOrder === "data-desc") {
+        if (mode === "aniversario") {
+          const cmp = getBirthDayNum(b) - getBirthDayNum(a);
+          return cmp !== 0 ? cmp : nameA.localeCompare(nameB, 'pt-BR', { sensitivity: 'base' });
+        }
+        return getBirthIso(b).localeCompare(getBirthIso(a));
+      }
+      return nameA.localeCompare(nameB, 'pt-BR', { sensitivity: 'base' });
+    });
+  };
+
   const generateActiveMembersEventListPDF = (customEventName?: string, customDate?: string, type: 'ativos' | 'em_branco' = eventListType, blankCount: number = eventBlankLinesCount) => {
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     const evName = (customEventName || eventName).trim() || "EVENTO / REUNIÃO GERAL";
     const evDate = customDate || eventDate || new Date().toISOString().split('T')[0];
     const formattedDate = evDate.includes('-') ? evDate.split('-').reverse().join('/') : evDate;
     
-    drawSecretariaLetterHeader(
+    const headerRes = drawSecretariaLetterHeader(
       doc,
       `LISTA DE PRESENÇA - ${evName.toUpperCase()}`,
       `Data do Evento: ${formattedDate} | Tipo: ${type === 'ativos' ? 'Membros Cadastrados Ativos' : 'Lista para Preenchimento Manual'}`
     );
 
     if (type === 'ativos') {
-      const activeMembers = branchMembers.filter(m => m.status === "Ativo" || m.status === "ativo");
-      activeMembers.sort((a, b) => a.name.localeCompare(b.name));
+      const activeMembers = sortSecretariaMembers(
+        branchMembers.filter(m => m.status === "Ativo" || m.status === "ativo")
+      );
 
       const tableData = activeMembers.map((m, index) => [
         index + 1,
@@ -791,7 +855,9 @@ export function Secretaria() {
       ]);
 
       autoTable(doc, {
-        startY: 40,
+        startY: headerRes.nextY,
+        margin: { top: 20, left: 14, right: 14, bottom: 22 },
+        rowPageBreak: 'avoid',
         head: [['#', 'Nome do Membro', 'Cargo / Função', 'Telefone', 'Assinatura / Rubrica']],
         body: tableData,
         theme: 'grid',
@@ -814,7 +880,9 @@ export function Secretaria() {
       }
 
       autoTable(doc, {
-        startY: 40,
+        startY: headerRes.nextY,
+        margin: { top: 20, left: 14, right: 14, bottom: 22 },
+        rowPageBreak: 'avoid',
         head: [['#', 'Nome Completo (Legível)', 'Telefone / WhatsApp', 'Assinatura']],
         body: tableData,
         theme: 'grid',
@@ -845,7 +913,7 @@ export function Secretaria() {
     const headers = ["Nome", "Cargo", "Status", "Telefone", "E-mail", "CPF", "Data de Nascimento", "Data de Batismo", "Endereço"];
     
     // Create CSV rows
-    const rows = filteredMembers.map(m => {
+    const rows = sortSecretariaMembers(filteredMembers).map(m => {
       return [
         `"${m.name || ''}"`,
         `"${m.role || ''}"`,
@@ -914,7 +982,7 @@ export function Secretaria() {
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     const title = reportType === 'ativos' ? "RELATÓRIO DE MEMBROS ATIVOS" : "RELATÓRIO DE ANIVERSARIANTES DO MÊS";
     
-    drawSecretariaLetterHeader(
+    const headerRes = drawSecretariaLetterHeader(
       doc,
       title,
       `Emitido em: ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
@@ -936,21 +1004,27 @@ export function Secretaria() {
        data = data.filter(m => m.role.toLowerCase() === reportRole.toLowerCase());
     }
 
+    const sortedData = sortSecretariaMembers(
+      data,
+      reportType === 'aniversariantes' ? 'aniversario' : 'geral'
+    );
+
     let head = [['Nome', 'Função', 'Telefone', 'E-mail']];
-    let body = data.map(m => [m.name, m.role, m.phone, m.email || '-']);
+    let body = sortedData.map(m => [m.name, m.role, m.phone, m.email || '-']);
     
     if (reportType === 'aniversariantes') {
         head = [['Nome', 'Dia', 'Função', 'Telefone']];
-        body = data.map(m => {
+        body = sortedData.map(m => {
             const parts = m.dataNascimento.split(/[-/]/);
             const day = m.dataNascimento.includes('/') ? parts[0] : parts[2];
             return [m.name, day, m.role, m.phone];
         });
-        body.sort((a, b) => parseInt(a[1]) - parseInt(b[1]));
     }
 
     autoTable(doc, {
-      startY: 40,
+      startY: headerRes.nextY,
+      margin: { top: 20, left: 14, right: 14, bottom: 22 },
+      rowPageBreak: 'avoid',
       head: head,
       body: body,
       theme: 'striped',
@@ -966,13 +1040,13 @@ export function Secretaria() {
   const generateMemberListPDF = () => {
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     
-    drawSecretariaLetterHeader(
+    const headerRes = drawSecretariaLetterHeader(
       doc,
       "LISTA GERAL DE MEMBROS CADASTRADOS",
       `Emitido em: ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
     );
 
-    const tableData = filteredMembers.map(m => [
+    const tableData = sortSecretariaMembers(filteredMembers).map(m => [
       m.name,
       m.role,
       m.status,
@@ -980,7 +1054,9 @@ export function Secretaria() {
     ]);
 
     autoTable(doc, {
-      startY: 40,
+      startY: headerRes.nextY,
+      margin: { top: 20, left: 14, right: 14, bottom: 22 },
+      rowPageBreak: 'avoid',
       head: [['Nome', 'Função / Cargo', 'Status', 'Telefone']],
       body: tableData,
       theme: 'striped',
@@ -997,33 +1073,28 @@ export function Secretaria() {
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     const currentMonth = new Date().getMonth() + 1;
     
-    drawSecretariaLetterHeader(
+    const headerRes = drawSecretariaLetterHeader(
       doc,
       `ANIVERSARIANTES DO MÊS (${currentMonth.toString().padStart(2, '0')})`,
       `Emitido em: ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
     );
     
-    const birthdayMembers = members.filter(m => {
-      const bDate = m.dataNascimento || m.birthDate;
-      if (!bDate) return false;
-      if (bDate.includes('/')) {
-        const parts = bDate.split('/');
-        return parts.length >= 2 && parseInt(parts[1], 10) === currentMonth;
-      }
-      if (bDate.includes('-')) {
-        const parts = bDate.split('-');
-        return parts.length >= 2 && parseInt(parts[1], 10) === currentMonth;
-      }
-      return false;
-    }).sort((a, b) => {
-      const getDay = (m: any) => {
-        const d = m.dataNascimento || m.birthDate || "";
-        if (d.includes('/')) return parseInt(d.split('/')[0], 10) || 0;
-        if (d.includes('-')) return parseInt(d.split('-')[2], 10) || 0;
-        return 0;
-      };
-      return getDay(a) - getDay(b);
-    });
+    const birthdayMembers = sortSecretariaMembers(
+      members.filter(m => {
+        const bDate = m.dataNascimento || m.birthDate;
+        if (!bDate) return false;
+        if (bDate.includes('/')) {
+          const parts = bDate.split('/');
+          return parts.length >= 2 && parseInt(parts[1], 10) === currentMonth;
+        }
+        if (bDate.includes('-')) {
+          const parts = bDate.split('-');
+          return parts.length >= 2 && parseInt(parts[1], 10) === currentMonth;
+        }
+        return false;
+      }),
+      'aniversario'
+    );
 
     const tableData = birthdayMembers.map(m => {
       const bDate = m.dataNascimento || m.birthDate || "";
@@ -1041,7 +1112,9 @@ export function Secretaria() {
     });
 
     autoTable(doc, {
-      startY: 40,
+      startY: headerRes.nextY,
+      margin: { top: 20, left: 14, right: 14, bottom: 22 },
+      rowPageBreak: 'avoid',
       head: [['Dia/Mês', 'Nome', 'Telefone']],
       body: tableData,
       theme: 'striped',
@@ -1170,15 +1243,17 @@ export function Secretaria() {
         let textWidth = cardW - 10;
         let textCenter = xFront + cardW / 2;
 
-        if (churchData?.logoDataUrl) {
-            try {
-                doc.addImage(churchData.logoDataUrl, 'PNG', xFront + 4, currentY + 4, 18, 12)
-                textStartX = xFront + 24;
-                textWidth = cardW - 28;
-                textCenter = textStartX + textWidth / 2;
-            } catch (e) {
-                console.error("Error adding logo", e)
-            }
+        const cardLogo =
+          churchData?.logoDataUrl && !isFallbackDefaultLogo(churchData.logoDataUrl)
+            ? churchData.logoDataUrl
+            : getRegisteredChurchLogo(activeBranch);
+        if (cardLogo) {
+          const added = drawChurchLogoInPdf(doc, cardLogo, xFront + 4, currentY + 4, 18, 12, activeBranch);
+          if (added) {
+            textStartX = xFront + 24;
+            textWidth = cardW - 28;
+            textCenter = textStartX + textWidth / 2;
+          }
         }
         
         // Church Name (auto-scaling and splitting)
@@ -1417,7 +1492,8 @@ export function Secretaria() {
         doc.line(bX + 47, sigY - 2.5, bX + 76.5, sigY - 2.5);
         doc.setFont("helvetica", "bold");
         
-        let pastorName = churchData?.pastorTitular || 'Pastor Responsável';
+        const leadershipCard = getChurchLeadershipConfig(activeBranch, branches);
+        let pastorName = leadershipCard.pastor.name || churchData?.pastorTitular || 'Pastor Responsável';
         let pFontSize = 5.5;
         doc.setFontSize(pFontSize);
         while (doc.getTextWidth(pastorName) > 28 && pFontSize > 3) {
@@ -1658,10 +1734,13 @@ export function Secretaria() {
     const churchCity = activeBranchObj?.cidade || churchData?.cidade || "Valparaíso";
     const churchUF = activeBranchObj?.uf || churchData?.uf || "SP";
     const churchCnpj = activeBranchObj?.cnpj || churchData?.cnpj || "51.105.484/0001-74";
-    const churchPastor = activeBranchObj?.pastor || churchData?.pastorPresidente || churchData?.pastorTitular || churchData?.pastor || "Pr. Titular / Presidente";
+    const leadershipDoc = getChurchLeadershipConfig(activeBranch, branches);
+    const churchPastor = leadershipDoc.pastor.name || churchData?.pastorTitular || churchData?.pastorPresidente || activeBranchObj?.pastor || "Pastor Presidente / Titular";
 
     const activeLogo = churchLogos.find(l => l.id === selectedLogoId);
-    const logoDataUrl = activeLogo ? activeLogo.dataUrl : (churchData?.logoDataUrl || docLogo || null);
+    const churchConfigLogo = churchData?.logoDataUrl && !isFallbackDefaultLogo(churchData.logoDataUrl) ? churchData.logoDataUrl : null;
+    const customDocLogo = docLogo && !isFallbackDefaultLogo(docLogo) ? docLogo : null;
+    const logoDataUrl = activeLogo ? activeLogo.dataUrl : (churchConfigLogo || customDocLogo || getRegisteredChurchLogo(activeBranch));
 
     if (isLetter) {
         // Layout de Carta Elegante (A4 Retrato)
@@ -1675,15 +1754,8 @@ export function Secretaria() {
         }
 
         // Cabeçalho Oficial da Igreja
-        const hasHeaderLogo = !!logoDataUrl;
+        const hasHeaderLogo = logoDataUrl ? drawChurchLogoInPdf(doc, logoDataUrl, 20, 14, 22, 22, activeBranch) : false;
         if (hasHeaderLogo) {
-            try {
-                doc.addImage(logoDataUrl, "PNG", 20, 14, 22, 22);
-            } catch (e) {
-                try {
-                    doc.addImage(logoDataUrl, "JPEG", 20, 14, 22, 22);
-                } catch (err) {}
-            }
             doc.setFont("times", "bold");
             let headSize = 13;
             doc.setFontSize(headSize);
@@ -1784,8 +1856,13 @@ export function Secretaria() {
 
         paragraphs.forEach((paragraph) => {
             const splitP = doc.splitTextToSize(paragraph.trim(), 170);
+            const pHeight = (splitP.length * (currentBodyFontSize * 0.52)) + 4;
+            if (cursorY + pHeight > 272) {
+                doc.addPage();
+                cursorY = 24;
+            }
             doc.text(splitP, 20, cursorY, { maxWidth: 170, lineHeightFactor: 1.45 });
-            cursorY += (splitP.length * (currentBodyFontSize * 0.52)) + 4;
+            cursorY += pHeight;
         });
 
         if (currentExtras) {
@@ -1794,12 +1871,21 @@ export function Secretaria() {
             doc.setFontSize(currentExtrasFontSize);
             doc.setTextColor(70, 70, 70);
             const splitExtras = doc.splitTextToSize(`Observações: ${currentExtras}`, 170);
+            const extrasHeight = (splitExtras.length * (currentExtrasFontSize * 0.5)) + 4;
+            if (cursorY + extrasHeight > 272) {
+                doc.addPage();
+                cursorY = 24;
+            }
             doc.text(splitExtras, 20, cursorY);
-            cursorY += (splitExtras.length * (currentExtrasFontSize * 0.5)) + 4;
+            cursorY += extrasHeight;
         }
 
-        // Cidade e Data por extenso
-        const dateY = Math.max(cursorY + 12, 222);
+        // Cidade e Data por extenso + Assinatura Pastoral juntos sem cortar fora da página
+        if (cursorY + 48 > 278) {
+            doc.addPage();
+            cursorY = 24;
+        }
+        const dateY = doc.getNumberOfPages() === 1 ? Math.max(cursorY + 12, 222) : cursorY + 12;
         doc.setFont("times", "normal");
         doc.setFontSize(11);
         doc.setTextColor(30, 30, 30);
@@ -1807,7 +1893,7 @@ export function Secretaria() {
         doc.text(dateStr, 190, dateY, { align: "right" });
 
         // Linha e Assinatura Pastoral
-        const sigY = Math.max(dateY + 22, 250);
+        const sigY = doc.getNumberOfPages() === 1 ? Math.max(dateY + 22, 250) : dateY + 22;
         doc.setFont("times", "italic");
         doc.setFontSize(10.5);
         doc.setTextColor(60, 60, 60);
@@ -2379,6 +2465,24 @@ export function Secretaria() {
 
     try {
       setIsUploading(true);
+      if (isDemoSession()) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const resultUrl = typeof reader.result === "string" ? reader.result : "";
+          if (resultUrl) {
+            setScannedDocs(prev => [...prev, resultUrl]);
+            toast.success("Documento anexado localmente no Modo Demonstração!");
+          }
+          setIsUploading(false);
+        };
+        reader.onerror = () => {
+          toast.error("Erro ao ler o arquivo no navegador.");
+          setIsUploading(false);
+        };
+        reader.readAsDataURL(file);
+        return;
+      }
+
       const storageRef = ref(storage, `docs/${Date.now()}_${file.name}`);
       const uploadTask = uploadBytesResumable(storageRef, file);
       
@@ -2653,123 +2757,189 @@ export function Secretaria() {
   }
 
   return (
-    <TooltipProvider>
     <motion.div 
       initial={{ opacity: 0 }} 
       animate={{ opacity: 1 }} 
       transition={{ duration: 0.3 }}
       className="space-y-6"
     >
-      <div className="flex flex-col gap-2">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center w-full">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-3xl font-bold tracking-tight text-foreground">Secretaria</h2>
-              <Badge variant="outline" className="text-xs px-2.5 py-0.5 border-primary/30 bg-primary/5 text-primary flex items-center gap-1.5 font-medium">
-                <Building2 className="w-3.5 h-3.5" />
-                {activeBranchName}
-              </Badge>
-            </div>
-            <p className="text-muted-foreground mt-1">Gestão completa de membros, certificações e ferramentas de comunicação.</p>
+      <div className="flex flex-col gap-5">
+        {/* Cabeçalho Limpo da Secretaria */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-border/70">
+          <div className="min-w-0 space-y-1">
+            <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground font-['Outfit',sans-serif]">
+              Secretaria
+            </h2>
+            <p className="text-xs sm:text-sm text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="font-medium text-foreground/90">{activeBranchName}</span>
+              <span aria-hidden="true">·</span>
+              <span>Gestão de membros, certificações e ferramentas de comunicação</span>
+            </p>
           </div>
-          <div className="flex items-center gap-2 flex-wrap mt-3 sm:mt-0">
-            <Button 
-              onClick={() => setIsVCardQrModalOpen(true)} 
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-medium shadow-xs text-xs sm:text-sm h-9 sm:h-10 px-3.5" 
-            >
-              <QrCode className="mr-1.5 h-4 w-4" /> Importar QR / VCard
-            </Button>
-            <Button 
-              onClick={() => setIsScannerOpen(true)} 
+
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="outline"
+                  className="h-9 sm:h-10 px-3.5 text-xs sm:text-sm font-medium rounded-xl whitespace-nowrap shrink-0"
+                >
+                  <QrCode className="mr-1.5 h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  Importar / Doc
+                  <ChevronDown className="ml-1.5 h-3.5 w-3.5 text-muted-foreground" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-60 p-1.5 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setIsVCardQrModalOpen(true)}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+                >
+                  <QrCode className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>Importar QR / VCard</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsScannerOpen(true)}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+                >
+                  <Camera className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span>Digitalizar Documento</span>
+                </button>
+              </PopoverContent>
+            </Popover>
+
+            <Button
+              onClick={() => setIsIaSecretariaModalOpen(true)}
               variant="outline"
-              className="border-border text-foreground hover:bg-muted font-medium shadow-xs text-xs sm:text-sm h-9 sm:h-10 px-3.5" 
-            >
-              <Camera className="mr-1.5 h-4 w-4 text-blue-600" /> Digitalizar Doc
-            </Button>
-            <Button 
-              onClick={() => setIsIaSecretariaModalOpen(true)} 
-              variant="outline"
-              className="border-purple-300 dark:border-purple-800 bg-purple-50 hover:bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 dark:hover:bg-purple-900/60 font-semibold shadow-xs text-xs sm:text-sm h-9 sm:h-10 px-3.5" 
+              className="h-9 sm:h-10 px-3.5 text-xs sm:text-sm font-medium rounded-xl whitespace-nowrap shrink-0 border-indigo-200 dark:border-indigo-900/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40"
               title="Gerar cartas oficiais, atas de assembleia e análises pastorais com IA"
             >
-              <Sparkles className="mr-1.5 h-4 w-4 text-purple-600 dark:text-purple-400" /> Assistente IA
+              <Sparkles className="mr-1.5 h-4 w-4 text-indigo-600 dark:text-indigo-400" /> Assistente IA
             </Button>
-            <Button 
-              onClick={() => setIsPdfExportModalOpen(true)} 
+
+            <Button
+              onClick={() => setIsPdfExportModalOpen(true)}
               variant="outline"
-              className="border-primary/40 text-primary hover:bg-primary/10 font-semibold shadow-xs text-xs sm:text-sm h-9 sm:h-10 px-3.5" 
+              className="h-9 sm:h-10 px-3.5 text-xs sm:text-sm font-medium rounded-xl whitespace-nowrap shrink-0"
             >
-              <Printer className="mr-1.5 h-4 w-4 text-primary" /> Exportar PDF / Imprimir
+              <Printer className="mr-1.5 h-4 w-4 text-primary" /> Exportar PDF
             </Button>
-            <Button onClick={handleOpenAddModal} className="bg-primary text-primary-foreground shadow-xs hover:shadow-md transition-all font-semibold text-xs sm:text-sm h-9 sm:h-10 px-4">
+
+            <Button
+              onClick={handleOpenAddModal}
+              className="bg-primary hover:bg-primary/90 text-primary-foreground shadow-xs font-semibold text-xs sm:text-sm h-9 sm:h-10 px-4 rounded-xl whitespace-nowrap shrink-0"
+            >
               <Plus className="mr-1.5 h-4 w-4" /> Novo Membro
             </Button>
           </div>
-        </div> {/* CLOSE HEADER DIV */}
-
-        {/* Dashboard Widgets */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mt-6">
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">Membros Ativos</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-foreground">{branchMembers.filter(m => m.status === 'Ativo').length}</div>
-              <p className="text-xs text-muted-foreground mt-1">Total na congregação</p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">Novos Inscritos</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-foreground">
-                {branchMembers.filter(m => {
-                  if (!m.membroDesde) return false;
-                  const parts = m.membroDesde.split('/');
-                  if (parts.length === 3) {
-                     return parseInt(parts[1], 10) === new Date().getMonth() + 1 && parseInt(parts[2], 10) === new Date().getFullYear();
-                  }
-                  return false;
-                }).length}
-              </div>
-              <p className="text-xs text-muted-foreground mt-1">Neste mês</p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">Batizados</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-foreground">{branchMembers.filter(m => !!m.dataBatismo).length}</div>
-              <p className="text-xs text-muted-foreground mt-1">Total histórico</p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">Aniversariantes</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-foreground">
-                {branchMembers.filter(m => {
-                  if (!m.dataNascimento) return false;
-                  const parts = m.dataNascimento.split('/');
-                  if (parts.length === 3) {
-                     return parseInt(parts[1], 10) === new Date().getMonth() + 1;
-                  }
-                  return false;
-                }).length}
-              </div>
-              <p className="text-xs text-muted-foreground mt-1">Neste mês</p>
-            </CardContent>
-          </Card>
         </div>
 
+        {/* Cards Interativos da Secretaria */}
+        {(() => {
+          const nowDate = new Date();
+          const curMonth = nowDate.getMonth() + 1;
+          const curYear = nowDate.getFullYear();
+          const curDay = nowDate.getDate();
+
+          const totalMembersCount = branchMembers.length;
+          const activeMembersCount = branchMembers.filter(m => m.status === 'Ativo').length;
+          const activePct = totalMembersCount > 0 ? Math.round((activeMembersCount / totalMembersCount) * 100) : 0;
+
+          const newThisMonthCount = branchMembers.filter(m => {
+            if (!m.membroDesde) return false;
+            const parts = m.membroDesde.split('/');
+            return parts.length === 3 && parseInt(parts[1], 10) === curMonth && parseInt(parts[2], 10) === curYear;
+          }).length;
+
+          const baptizedCount = branchMembers.filter(m => !!m.dataBatismo).length;
+          const baptizedPct = totalMembersCount > 0 ? Math.round((baptizedCount / totalMembersCount) * 100) : 0;
+
+          const monthBirthdaysList = branchMembers.filter(m => {
+            if (!m.dataNascimento) return false;
+            const parts = m.dataNascimento.split('/');
+            return parts.length === 3 && parseInt(parts[1], 10) === curMonth;
+          });
+          const todayBirthdaysCount = monthBirthdaysList.filter(m => {
+            const parts = m.dataNascimento.split('/');
+            return parseInt(parts[0], 10) === curDay;
+          }).length;
+
+          const scrollToMembrosTabs = () => {
+            setActiveTab("membros");
+            setTimeout(() => {
+              document.getElementById("secretaria-membros-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }, 60);
+          };
+
+          return (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <MetricCard
+                title="Membros Ativos"
+                value={activeMembersCount.toLocaleString("pt-BR")}
+                subtitle={`${totalMembersCount.toLocaleString("pt-BR")} no rol da congregação`}
+                icon={Users}
+                tone="blue"
+                progress={activePct}
+                active={filterStatus === "Ativo"}
+                footerLeft={`${activePct}% ativos no cadastro`}
+                actionLabel={filterStatus === "Ativo" ? "Limpar filtro" : "Filtrar ativos"}
+                onClick={() => {
+                  setFilterStatus(prev => (prev === "Ativo" ? "all" : "Ativo"));
+                  scrollToMembrosTabs();
+                }}
+              />
+
+              <MetricCard
+                title="Novos Inscritos"
+                value={newThisMonthCount.toLocaleString("pt-BR")}
+                subtitle="Admitidos no mês corrente"
+                icon={UserPlus}
+                tone="emerald"
+                trend={newThisMonthCount > 0 ? { text: `+${newThisMonthCount} mês`, positive: true } : undefined}
+                footerLeft="Integração de membros"
+                actionLabel="Cadastrar"
+                onClick={handleOpenAddModal}
+              />
+
+              <MetricCard
+                title="Batizados"
+                value={baptizedCount.toLocaleString("pt-BR")}
+                subtitle="Total histórico com batismo"
+                icon={Droplet}
+                tone="violet"
+                progress={baptizedPct}
+                active={filterBaptism === "batizados"}
+                footerLeft={`${baptizedPct}% dos cadastrados`}
+                actionLabel={filterBaptism === "batizados" ? "Limpar filtro" : "Ver batizados"}
+                onClick={() => {
+                  setFilterBaptism(prev => (prev === "batizados" ? "all" : "batizados"));
+                  scrollToMembrosTabs();
+                }}
+              />
+
+              <MetricCard
+                title="Aniversariantes"
+                value={monthBirthdaysList.length.toLocaleString("pt-BR")}
+                subtitle="Comemorações neste mês"
+                icon={Cake}
+                tone="amber"
+                trend={todayBirthdaysCount > 0 ? { text: `${todayBirthdaysCount} hoje`, positive: true } : undefined}
+                footerLeft="Mensagem rápida WhatsApp"
+                actionLabel="Ver lista"
+                onClick={() => {
+                  document.getElementById("secretaria-aniversariantes")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
+              />
+            </div>
+          );
+        })()}
+
         {/* Aniversariantes List */}
-        <Card className="mt-4">
-          <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800">
+        <Card id="secretaria-aniversariantes" className="mt-2 rounded-2xl border-border/80 shadow-2xs">
+          <CardHeader className="pb-3 border-b border-border/60">
             <CardTitle className="text-lg flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-yellow-500" /> Aniversariantes do Mês
+              <Cake className="h-5 w-5 text-amber-500" /> Aniversariantes do Mês
             </CardTitle>
           </CardHeader>
           <CardContent className="pt-4">
@@ -2798,9 +2968,9 @@ export function Secretaria() {
                       <div className="flex items-center justify-between w-full">
                         <div className="font-bold text-sm text-foreground truncate max-w-[140px]">{m.name}</div>
                         {isToday ? (
-                          <Badge className="bg-emerald-600 text-white text-[10px] py-0 px-1.5 font-bold animate-pulse">
-                            É HOJE! 🎂
-                          </Badge>
+                          <span className="bg-emerald-600 text-white text-[10px] py-0.5 px-2 rounded-md font-bold tracking-wide">
+                            É HOJE
+                          </span>
                         ) : (
                           <span className="text-xs font-semibold text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
                             Dia {parts[0]}
@@ -3775,6 +3945,19 @@ export function Secretaria() {
                           </SelectContent>
                         </Select>
                     </div>
+                    <div className="grid gap-2">
+                        <Label>Ordem de Impressão</Label>
+                        <Select value={reportSortOrder} onValueChange={(v: any) => setReportSortOrder(v)}>
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="nome-asc">Nome Completo (A - Z)</SelectItem>
+                            <SelectItem value="nome-desc">Nome Completo (Z - A)</SelectItem>
+                            <SelectItem value="cargo-asc">Cargo / Função (A - Z)</SelectItem>
+                            <SelectItem value="data-asc">Data / Dia (Crescente)</SelectItem>
+                            <SelectItem value="data-desc">Data / Dia (Decrescente)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                    </div>
                   </div>
                   <div className="flex gap-2">
                     <Button onClick={generateCustomReportPDF}>Gerar Relatório em PDF</Button>
@@ -4675,6 +4858,24 @@ export function Secretaria() {
                   </div>
                 </div>
 
+                {eventListType === 'ativos' && (
+                  <div className="grid gap-1.5 bg-muted/30 p-3 rounded-lg border border-border/60">
+                    <Label htmlFor="eventSortOrderInput" className="text-xs font-semibold">Ordem de Impressão</Label>
+                    <Select value={reportSortOrder} onValueChange={(val: any) => setReportSortOrder(val)}>
+                      <SelectTrigger id="eventSortOrderInput">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="nome-asc">Nome do Membro (A - Z)</SelectItem>
+                        <SelectItem value="nome-desc">Nome do Membro (Z - A)</SelectItem>
+                        <SelectItem value="cargo-asc">Cargo / Função (A - Z)</SelectItem>
+                        <SelectItem value="data-asc">Data de Nascimento (Crescente)</SelectItem>
+                        <SelectItem value="data-desc">Data de Nascimento (Decrescente)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+
                 {eventListType === 'em_branco' && (
                   <div className="grid gap-1.5 bg-muted/30 p-3 rounded-lg border border-border/60">
                     <Label htmlFor="linesCountInput" className="text-xs font-semibold">Quantidade de Linhas para Assinatura</Label>
@@ -5197,6 +5398,7 @@ export function Secretaria() {
         }}
       />
 
+      <div id="secretaria-membros-tabs" className="scroll-mt-4">
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="mb-4 flex-wrap">
           <TabsTrigger value="membros">Membros</TabsTrigger>
@@ -5653,6 +5855,21 @@ export function Secretaria() {
                 <CardDescription>Gere documentos em PDF com base na base atual.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
+                <div className="grid gap-1.5 pb-1">
+                  <Label className="text-xs font-semibold">Ordem de Impressão dos Relatórios</Label>
+                  <Select value={reportSortOrder} onValueChange={(v: any) => setReportSortOrder(v)}>
+                    <SelectTrigger className="h-9 text-xs bg-background">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="nome-asc">Nome Completo (A - Z)</SelectItem>
+                      <SelectItem value="nome-desc">Nome Completo (Z - A)</SelectItem>
+                      <SelectItem value="cargo-asc">Cargo / Função (A - Z)</SelectItem>
+                      <SelectItem value="data-asc">Data / Dia (Crescente)</SelectItem>
+                      <SelectItem value="data-desc">Data / Dia (Decrescente)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
                 <Button variant="outline" onClick={generateBirthdaysPDF} className="w-full justify-start h-auto p-4 gap-4">
                   <FileText className="w-6 h-6 text-primary" />
                   <div className="text-left">
@@ -5677,7 +5894,7 @@ export function Secretaria() {
                 
                 <div className="flex gap-4 w-full pt-4 border-t">
                   <Button variant="outline" className="flex-1 justify-center h-auto p-4 gap-2 text-green-600 hover:text-green-700 hover:bg-green-50" onClick={() => {
-                    const data = filteredMembers.map(m => ({
+                    const data = sortSecretariaMembers(filteredMembers).map(m => ({
                       Nome: m.name,
                       CPF: m.cpf,
                       Papel: m.role,
@@ -5695,7 +5912,7 @@ export function Secretaria() {
                     Exportar CSV
                   </Button>
                   <Button variant="outline" className="flex-1 justify-center h-auto p-4 gap-2 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50" onClick={() => {
-                    const data = filteredMembers.map(m => ({
+                    const data = sortSecretariaMembers(filteredMembers).map(m => ({
                       Nome: m.name,
                       CPF: m.cpf,
                       Papel: m.role,
@@ -5727,10 +5944,24 @@ export function Secretaria() {
       <TabsContent value="relatorios_avancados" className="space-y-6">
         <RelatorioDizimistasOfertantes />
       </TabsContent>
+      <TabsContent value="mapa" className="space-y-6">
+        <MembrosMapTab
+          members={members}
+          churchData={churchData}
+          activeBranchName={activeBranchName}
+          activeBranchObj={activeBranchObj}
+          onEditMember={handleOpenEditModal}
+          onOpenWhatsApp={(m) => {
+            setWhatsAppMemberTarget(m);
+            setWhatsAppDefaultTemplate("welcome");
+          }}
+        />
+      </TabsContent>
       <TabsContent value="formularios">
         <Formularios />
       </TabsContent>
       </Tabs>
+      </div>
 
       <Dialog open={memberToDelete !== null} onOpenChange={(open) => !open && setMemberToDelete(null)}>
         <DialogContent className="sm:max-w-[425px]">
@@ -6043,8 +6274,8 @@ export function Secretaria() {
         members={members}
         churchData={churchData}
         activeBranchName={activeBranchName}
-        responsiblePastorName={churchData?.pastorName || "Pr. Samuel de Oliveira"}
-        secretaryName={churchData?.secretaryName || "Secretária Geral"}
+        responsiblePastorName={getChurchLeadershipConfig(activeBranch, branches).pastor.name || churchData?.pastorTitular || "Pastor Presidente / Titular"}
+        secretaryName={getChurchLeadershipConfig(activeBranch, branches).secretaria.name || churchData?.secretario1 || "Secretária Geral"}
       />
 
       {/* Modal do Assistente Inteligente de IA da Secretaria */}
@@ -6101,6 +6332,5 @@ export function Secretaria() {
         churchData={churchData}
       />
     </motion.div>
-    </TooltipProvider>
   )
 }

@@ -41,6 +41,7 @@ import {
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 import { formatYearMonthDisplay, ClosedFinancialMonth } from "@/lib/closedMonthsHelper";
+import { useBranch } from "@/contexts/BranchContext";
 
 export interface FolderCoverAndLabelsModalProps {
   isOpen: boolean;
@@ -84,14 +85,27 @@ export function FolderCoverAndLabelsModal({
   // Aba ativa: Capa A4 ou Etiquetas
   const [activeTab, setActiveTab] = useState<"cover" | "labels">("cover");
 
+  const [configVersion, setConfigVersion] = useState(0);
+  useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
+  const { branches } = useBranch();
+
   // Configurações da Igreja / Liderança
   const churchLeadership = useMemo(() => {
-    return getChurchLeadershipConfig(branchId);
-  }, [branchId]);
+    return getChurchLeadershipConfig(branchId, branches);
+  }, [branchId, branches, isOpen, configVersion]);
 
   const registeredLogo = useMemo(() => {
     return getRegisteredChurchLogo(branchId);
-  }, [branchId]);
+  }, [branchId, isOpen, configVersion]);
 
   // Lista de meses disponíveis a partir das transações
   const availableMonths = useMemo(() => {
@@ -146,21 +160,68 @@ export function FolderCoverAndLabelsModal({
     );
   }, [closedMonths, selectedMonth, branchId]);
 
-  // Campos customizáveis para a Capa da Pasta
-  const [customChurchName, setCustomChurchName] = useState(
-    churchLeadership.church.name || "Igreja Evangélica Pentecostal O Brasil para Cristo"
-  );
-  const [customBranchName, setCustomBranchName] = useState(branchName);
+  // Resolve nome institucional da igreja sem duplicar o nome da congregação
+  const initialInstitutionalNames = useMemo(() => {
+    let globalName = "Igreja Evangélica Pentecostal O Brasil para Cristo";
+    try {
+      const rawGlobal = localStorage.getItem("churchConfig");
+      if (rawGlobal) {
+        const parsed = JSON.parse(rawGlobal);
+        if (parsed?.nome && parsed.nome.trim()) globalName = parsed.nome.trim();
+      }
+    } catch {}
+
+    const leaderChurchName = (churchLeadership.church.name || "").trim();
+    const cleanBranchName = (branchName || "").trim();
+    const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+    // Se o nome cadastrado na filial for idêntico ao nome da congregação (ex: "2ª Congregação"),
+    // usa o nome institucional da Sede/Igreja no título principal para não duplicar.
+    const churchTitle =
+      leaderChurchName && cleanBranchName && norm(leaderChurchName) === norm(cleanBranchName)
+        ? globalName
+        : leaderChurchName || globalName;
+
+    return {
+      churchTitle,
+      branchTitle: cleanBranchName,
+    };
+  }, [churchLeadership.church.name, branchName]);
+
+  // Campos customizáveis para a Capa da Pasta e Etiquetas
+  const [customChurchName, setCustomChurchName] = useState(initialInstitutionalNames.churchTitle);
+  const [customBranchName, setCustomBranchName] = useState(initialInstitutionalNames.branchTitle);
   const [folderNumber, setFolderNumber] = useState(`Pasta Nº ${selectedMonth.split("-")[1]}/${selectedMonth.split("-")[0]}`);
   const [archiveLocation, setArchiveLocation] = useState("Arquivo da Tesouraria Geral / Gaveta Contábil");
-  const [pastorName, setPastorName] = useState(churchLeadership.pastor.name || "Carlito Carvalho Rodrigues");
-  const [tesoureiroName, setTesoureiroName] = useState(churchLeadership.tesoureiro.name || "Carlos Roberto");
+  const [pastorName, setPastorName] = useState(churchLeadership.pastor.name || "");
+  const [tesoureiroName, setTesoureiroName] = useState(churchLeadership.tesoureiro.name || "");
+  const [includeConselhoFiscal, setIncludeConselhoFiscal] = useState<boolean>(
+    churchLeadership.usarConselhoFiscal !== false
+  );
   const [conselhoFiscalName, setConselhoFiscalName] = useState(
     churchLeadership.conselhoFiscal.cf1.name || "Conselho Fiscal"
   );
   const [folderNotes, setFolderNotes] = useState(
     "Comprovantes originais anexados e rubricados. Prestação de contas arquivada após conferência."
   );
+
+  // Sincroniza ao abrir modal ou trocar de congregação / parâmetros
+  useEffect(() => {
+    if (!isOpen) return;
+    setCustomChurchName(initialInstitutionalNames.churchTitle);
+    setCustomBranchName(initialInstitutionalNames.branchTitle);
+    setPastorName(churchLeadership.pastor.name || "");
+    setTesoureiroName(churchLeadership.tesoureiro.name || "");
+    setIncludeConselhoFiscal(churchLeadership.usarConselhoFiscal !== false);
+    setConselhoFiscalName(churchLeadership.conselhoFiscal.cf1.name || "Conselho Fiscal");
+  }, [isOpen, branchId, initialInstitutionalNames, churchLeadership]);
+
+  const showSeparateBranchSubtitle = useMemo(() => {
+    const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+    const c = norm(customChurchName);
+    const b = norm(customBranchName);
+    return Boolean(b) && c !== b && !c.includes(b);
+  }, [customChurchName, customBranchName]);
 
   // Checklist de documentos da pasta
   const [checklist, setChecklist] = useState({
@@ -518,6 +579,28 @@ export function FolderCoverAndLabelsModal({
                     </div>
                   </div>
 
+                  {/* Opção para cadastrar/exibir ou omitir Conselho Fiscal */}
+                  <div className="space-y-2 pt-2 border-t border-border">
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-medium">
+                      <Checkbox
+                        checked={includeConselhoFiscal}
+                        onCheckedChange={(c) => setIncludeConselhoFiscal(Boolean(c))}
+                      />
+                      <span>Incluir assinatura do Conselho Fiscal</span>
+                    </label>
+                    {includeConselhoFiscal && (
+                      <div className="grid gap-1.5 pl-6">
+                        <Label className="text-[11px] text-muted-foreground">Conselho Fiscal (Nome / Comissão)</Label>
+                        <Input
+                          className="text-xs h-8"
+                          value={conselhoFiscalName}
+                          onChange={(e) => setConselhoFiscalName(e.target.value)}
+                          placeholder="Ex: Conselho Fiscal ou nomes dos membros"
+                        />
+                      </div>
+                    )}
+                  </div>
+
                   <div className="space-y-2 pt-2">
                     <Button
                       onClick={handlePrintCover}
@@ -558,6 +641,26 @@ export function FolderCoverAndLabelsModal({
               ) : (
                 /* Configurações de Etiquetas */
                 <>
+                  <div className="grid grid-cols-1 gap-2 pb-2 border-b border-border">
+                    <div className="grid gap-1">
+                      <Label className="text-xs">Nome da Igreja (Cabeçalho)</Label>
+                      <Input
+                        className="text-xs h-8"
+                        value={customChurchName}
+                        onChange={(e) => setCustomChurchName(e.target.value)}
+                      />
+                    </div>
+                    <div className="grid gap-1">
+                      <Label className="text-xs">Congregação / Subtítulo (Opcional)</Label>
+                      <Input
+                        className="text-xs h-8"
+                        value={customBranchName}
+                        onChange={(e) => setCustomBranchName(e.target.value)}
+                        placeholder="Ex: 2ª Congregação"
+                      />
+                    </div>
+                  </div>
+
                   <div className="grid gap-1.5">
                     <Label className="text-xs font-semibold">Modelos Pré-Configurados</Label>
                     <Select
@@ -829,7 +932,7 @@ export function FolderCoverAndLabelsModal({
                           {customChurchName}
                         </h1>
                         <h2 className="text-xs font-semibold text-slate-700 uppercase mt-0.5">
-                          {customBranchName} • CNPJ: {churchLeadership.church.cnpj}
+                          {showSeparateBranchSubtitle ? `${customBranchName} • ` : ""}CNPJ: {churchLeadership.church.cnpj}
                         </h2>
                         <p className="text-[10px] text-slate-600">
                           {churchLeadership.church.address} - {churchLeadership.church.cidade}
@@ -950,33 +1053,44 @@ export function FolderCoverAndLabelsModal({
 
                 {/* Bloco de Assinaturas e Carimbo */}
                 <div className="pt-6 border-t-2 border-slate-900">
-                  <div className="grid grid-cols-3 gap-6 text-center text-xs">
-                    <div>
-                      <div className="border-b border-slate-900 pb-1 min-h-[35px] flex items-end justify-center font-semibold text-slate-800 text-[11px]">
-                        {pastorName}
+                  <div className={`grid ${includeConselhoFiscal ? "grid-cols-3" : "grid-cols-2 max-w-[155mm] mx-auto"} gap-6 text-center text-xs`}>
+                    <div className="flex flex-col items-center">
+                      <div className="w-full border-b border-slate-900 pb-1 min-h-[42px] flex flex-col items-center justify-end font-semibold text-slate-800 text-[11px]">
+                        {churchLeadership.pastor.signatureUrl && (
+                          <img src={churchLeadership.pastor.signatureUrl} alt="Assinatura Pastor" className="h-9 w-auto object-contain mb-0.5" />
+                        )}
+                        <span>{pastorName || "Pastor Titular / Presidente"}</span>
                       </div>
                       <div className="font-bold uppercase mt-1 text-[10px] text-slate-900">
                         Pastor Titular / Presidente
                       </div>
                     </div>
 
-                    <div>
-                      <div className="border-b border-slate-900 pb-1 min-h-[35px] flex items-end justify-center font-semibold text-slate-800 text-[11px]">
-                        {tesoureiroName}
+                    <div className="flex flex-col items-center">
+                      <div className="w-full border-b border-slate-900 pb-1 min-h-[42px] flex flex-col items-center justify-end font-semibold text-slate-800 text-[11px]">
+                        {churchLeadership.tesoureiro.signatureUrl && (
+                          <img src={churchLeadership.tesoureiro.signatureUrl} alt="Assinatura Tesoureiro" className="h-9 w-auto object-contain mb-0.5" />
+                        )}
+                        <span>{tesoureiroName || "1º Tesoureiro(a)"}</span>
                       </div>
                       <div className="font-bold uppercase mt-1 text-[10px] text-slate-900">
                         1º Tesoureiro(a)
                       </div>
                     </div>
 
-                    <div>
-                      <div className="border-b border-slate-900 pb-1 min-h-[35px] flex items-end justify-center font-semibold text-slate-800 text-[11px]">
-                        {conselhoFiscalName}
+                    {includeConselhoFiscal && (
+                      <div className="flex flex-col items-center">
+                        <div className="w-full border-b border-slate-900 pb-1 min-h-[42px] flex flex-col items-center justify-end font-semibold text-slate-800 text-[11px]">
+                          {churchLeadership.conselhoFiscal.cf1.signatureUrl && (
+                            <img src={churchLeadership.conselhoFiscal.cf1.signatureUrl} alt="Assinatura Conselho Fiscal" className="h-9 w-auto object-contain mb-0.5" />
+                          )}
+                          <span>{conselhoFiscalName || "Conselho Fiscal"}</span>
+                        </div>
+                        <div className="font-bold uppercase mt-1 text-[10px] text-slate-900">
+                          Conselho Fiscal / Visto
+                        </div>
                       </div>
-                      <div className="font-bold uppercase mt-1 text-[10px] text-slate-900">
-                        Conselho Fiscal / Visto
-                      </div>
-                    </div>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between text-[10px] text-slate-500 mt-6 pt-3 border-t border-slate-200">
@@ -1035,9 +1149,11 @@ export function FolderCoverAndLabelsModal({
                         >
                           {customChurchName}
                         </div>
-                        <div className="text-[9px] font-semibold text-slate-600 uppercase mt-0.5">
-                          {customBranchName}
-                        </div>
+                        {showSeparateBranchSubtitle && (
+                          <div className="text-[9px] font-semibold text-slate-600 uppercase mt-0.5">
+                            {customBranchName}
+                          </div>
+                        )}
                         <div className="w-full border-b-2 border-slate-900 my-1.5" />
                       </div>
 

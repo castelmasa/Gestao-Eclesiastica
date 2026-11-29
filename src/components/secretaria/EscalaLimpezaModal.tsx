@@ -42,7 +42,7 @@ import {
   deleteDoc,
   doc,
   serverTimestamp
-} from "firebase/firestore";
+} from "@/lib/sandboxFirestore";
 import { printDocument, downloadElementAsPdf, downloadElementAsImage } from "@/lib/printUtils";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
 
@@ -338,20 +338,23 @@ export function EscalaLimpezaModal({
     const toastId = toast.loading("Removendo escala de limpeza...");
 
     try {
-      await deleteDoc(doc(db, "escalas_limpeza", itemToDelete));
       setEscalas(prev => {
         const filtered = prev.filter(item => item.id !== itemToDelete);
         localStorage.setItem("escala_limpeza_local", JSON.stringify(filtered));
         return filtered;
       });
+
+      if (itemToDelete && !itemToDelete.startsWith("lim_") && itemToDelete.length > 8) {
+        try {
+          await deleteDoc(doc(db, "escalas_limpeza", itemToDelete));
+        } catch (e) {
+          console.warn("Firestore delete background warning:", e);
+        }
+      }
+
       toast.success("Escala de limpeza removida com sucesso!", { id: toastId });
     } catch (err) {
       console.error(err);
-      setEscalas(prev => {
-        const filtered = prev.filter(item => item.id !== itemToDelete);
-        localStorage.setItem("escala_limpeza_local", JSON.stringify(filtered));
-        return filtered;
-      });
       toast.success("Escala de limpeza removida.", { id: toastId });
     } finally {
       setIsDeleting(false);
@@ -442,8 +445,23 @@ export function EscalaLimpezaModal({
     return `${parsed.day}/${parsed.month}/${parsed.year}`;
   };
 
+  const ensurePreviewMounted = async (): Promise<boolean> => {
+    if (document.getElementById("escala-limpeza-print")) return true;
+    setActiveTab("preview");
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      if (document.getElementById("escala-limpeza-print")) return true;
+    }
+    return Boolean(document.getElementById("escala-limpeza-print"));
+  };
+
   // Impressão A4
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    const ready = await ensurePreviewMounted();
+    if (!ready) {
+      toast.error("Não foi possível carregar a folha de impressão.");
+      return;
+    }
     printDocument({
       elementId: "escala-limpeza-print",
       title: `Escala_Limpeza_Conservacao_${activeBranchName.replace(/\s+/g, '_')}`
@@ -453,6 +471,11 @@ export function EscalaLimpezaModal({
   // Download PDF
   const handleDownloadPdf = async () => {
     const toastId = toast.loading("Gerando PDF da Escala de Limpeza...");
+    const ready = await ensurePreviewMounted();
+    if (!ready) {
+      toast.error("Folha de impressão não disponível.", { id: toastId });
+      return;
+    }
     const success = await downloadElementAsPdf(
       "escala-limpeza-print",
       `Escala_Limpeza_${activeBranchName.replace(/\s+/g, '_')}.pdf`
@@ -466,6 +489,11 @@ export function EscalaLimpezaModal({
 
   // Download Imagem PNG (Anexo 1)
   const handleDownloadImage = async () => {
+    const ready = await ensurePreviewMounted();
+    if (!ready) {
+      toast.error("Folha de visualização não disponível.");
+      return;
+    }
     await downloadElementAsImage(
       "escala-limpeza-print",
       `Escala_Limpeza_${activeBranchName.replace(/\s+/g, '_')}.png`

@@ -18,7 +18,7 @@ export function ChurchBranchSelector() {
   const handleBranchChange = (newBranchId: string) => {
     setActiveBranch(newBranchId);
     if (newBranchId === "all") {
-      toast.info("Visualização consolidada: Todas as Filiais ativada");
+      toast.info("Visão consolidada ativada: Sede + Todas as Congregações");
     } else {
       const selected = branches.find(b => b.id === newBranchId);
       const name = selected ? selected.name : "Congregação";
@@ -70,7 +70,7 @@ export function ChurchBranchSelector() {
 
             <div className="flex flex-col min-w-0 truncate">
               <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-wider leading-none hidden sm:block">
-                {activeBranch === "all" ? "Filtro Geral" : (activeBranchObj?.type === "sede" ? "Sede / Matriz" : "Congregação")}
+                {activeBranch === "all" ? "Visão Consolidada" : (activeBranchObj?.type === "sede" ? "Templo Sede" : "Congregação")}
               </span>
               <span className="font-semibold text-xs sm:text-sm text-foreground truncate">
                 {activeBranchName}
@@ -79,29 +79,32 @@ export function ChurchBranchSelector() {
           </div>
         </SelectTrigger>
 
-        <SelectContent align="end" className="w-[300px] sm:w-[340px] p-2 rounded-xl shadow-xl">
-          <div className="px-2 py-1.5 mb-1 bg-muted/40 rounded-lg">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-foreground">Alternar Congregação</span>
-              <Badge variant="outline" className="text-[10px] font-normal py-0 px-1.5 h-4">
-                Multi-Igrejas
+        <SelectContent align="end" className="w-[330px] sm:w-[370px] p-2 rounded-xl shadow-xl">
+          <div className="px-2.5 py-2 mb-1.5 bg-muted/40 rounded-lg">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-foreground">Qual igreja deseja visualizar?</span>
+              <Badge variant="outline" className="text-[10px] font-normal py-0 px-1.5 h-4 shrink-0">
+                Sede Única
               </Badge>
             </div>
-            <p className="text-[11px] text-muted-foreground mt-0.5">
-              Selecione a igreja para filtrar relatórios, caixa e secretaria.
+            <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+              Escolha ver tudo somado ou filtrar apenas a Sede ou uma congregação.
             </p>
           </div>
 
-          <SelectItem value="all" className="rounded-lg py-2 cursor-pointer font-medium">
-            <div className="flex items-center justify-between w-full gap-2">
-              <div className="flex items-center gap-2">
+          <SelectItem
+            value="all"
+            className="rounded-lg py-2 pr-3 cursor-pointer font-medium [&>span:last-child]:flex [&>span:last-child]:w-full [&>span:last-child]:min-w-0"
+          >
+            <div className="flex items-center justify-between w-full gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 <Globe className="w-4 h-4 text-primary shrink-0" />
-                <div className="flex flex-col text-left">
-                  <span className="font-semibold text-xs text-foreground">Todas as Filiais</span>
-                  <span className="text-[10px] text-muted-foreground">Visão consolidada do ministério</span>
+                <div className="flex flex-col text-left min-w-0">
+                  <span className="font-semibold text-xs text-foreground truncate">Sede + Todas as Congregações</span>
+                  <span className="text-[10px] text-muted-foreground truncate">Soma os dados de todas as igrejas juntas</span>
                 </div>
               </div>
-              <Badge className="bg-primary/15 text-primary hover:bg-primary/20 text-[10px] border-none font-semibold">
+              <Badge className="bg-primary/15 text-primary hover:bg-primary/20 text-[10px] border-none font-semibold shrink-0">
                 Consolidado
               </Badge>
             </div>
@@ -112,17 +115,21 @@ export function ChurchBranchSelector() {
           {sedeBranches.length > 0 && (
             <SelectGroup>
               <SelectLabel className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-2 py-1">
-                Templo Sede
+                Somente Templo Sede (Matriz)
               </SelectLabel>
               {sedeBranches.map(b => (
-                <SelectItem key={b.id} value={b.id} className="rounded-lg py-1.5 cursor-pointer">
-                  <div className="flex items-center justify-between w-full gap-2">
-                    <div className="flex items-center gap-2 truncate">
+                <SelectItem
+                  key={b.id}
+                  value={b.id}
+                  className="rounded-lg py-1.5 pr-3 cursor-pointer [&>span:last-child]:flex [&>span:last-child]:w-full [&>span:last-child]:min-w-0"
+                >
+                  <div className="flex items-center justify-between w-full gap-2 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
                       <Building2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                      <div className="flex flex-col text-left truncate">
+                      <div className="flex flex-col text-left min-w-0">
                         <span className="text-xs font-semibold text-foreground truncate">{b.name}</span>
                         {b.address && (
-                          <span className="text-[10px] text-muted-foreground truncate max-w-[200px]">{b.address}</span>
+                          <span className="text-[10px] text-muted-foreground truncate">{b.address}</span>
                         )}
                       </div>
                     </div>
@@ -140,17 +147,21 @@ export function ChurchBranchSelector() {
               <SelectSeparator className="my-1.5" />
               <SelectGroup>
                 <SelectLabel className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-2 py-1">
-                  Filiais & Congregações ({filialBranches.length})
+                  Somente uma Congregação ({filialBranches.length})
                 </SelectLabel>
                 {filialBranches.map(b => (
-                  <SelectItem key={b.id} value={b.id} className="rounded-lg py-1.5 cursor-pointer">
-                    <div className="flex items-center justify-between w-full gap-2">
-                      <div className="flex items-center gap-2 truncate">
+                  <SelectItem
+                    key={b.id}
+                    value={b.id}
+                    className="rounded-lg py-1.5 pr-3 cursor-pointer [&>span:last-child]:flex [&>span:last-child]:w-full [&>span:last-child]:min-w-0"
+                  >
+                    <div className="flex items-center justify-between w-full gap-2 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
                         <Building2 className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                        <div className="flex flex-col text-left truncate">
+                        <div className="flex flex-col text-left min-w-0">
                           <span className="text-xs font-semibold text-foreground truncate">{b.name}</span>
                           {b.address && (
-                            <span className="text-[10px] text-muted-foreground truncate max-w-[200px]">{b.address}</span>
+                            <span className="text-[10px] text-muted-foreground truncate">{b.address}</span>
                           )}
                         </div>
                       </div>

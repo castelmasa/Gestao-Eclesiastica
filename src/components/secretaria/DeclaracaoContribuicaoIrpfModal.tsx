@@ -11,9 +11,11 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Printer, Calendar, FileText, CheckCircle2, Shield, User, Building2 } from "lucide-react";
-import { printDocument } from "@/lib/printUtils";
+import { Printer, Download, Calendar, FileText, CheckCircle2, Shield, User, Building2 } from "lucide-react";
+import { printDocument, downloadElementAsPdf } from "@/lib/printUtils";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
+import { useBranch } from "@/contexts/BranchContext";
 
 interface Member {
   id?: string;
@@ -70,12 +72,27 @@ export function DeclaracaoContribuicaoIrpfModal({
     return members.find(m => m.id === selectedMemberId) || initialMember || members[0] || null;
   }, [members, selectedMemberId, initialMember]);
 
-  const churchLogo = getRegisteredChurchLogo();
-  const churchCNPJ = localStorage.getItem("church_cnpj") || "50.123.456/0001-89";
-  const churchAddress = localStorage.getItem("church_address") || "Rua Principal, 1000 - Centro";
-  const churchCity = localStorage.getItem("church_city") || "Valparaíso - SP";
-  const pastorName = localStorage.getItem("pastor_name") || "Pr. Presidente da Igreja";
-  const tesoureiroName = localStorage.getItem("tesoureiro_name") || "1º Tesoureiro Geral";
+  const { activeBranch, branches } = useBranch();
+  const [configVersion, setConfigVersion] = useState(0);
+
+  React.useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
+  const leadership = useMemo(() => getChurchLeadershipConfig(activeBranch, branches), [activeBranch, branches, isOpen, configVersion]);
+
+  const churchLogo = leadership.church.logoUrl || getRegisteredChurchLogo(activeBranch);
+  const churchCNPJ = leadership.church.cnpj || localStorage.getItem("church_cnpj") || "51.105.484/0001-74";
+  const churchAddress = leadership.church.address || localStorage.getItem("church_address") || "Rua Principal, 1000";
+  const churchCity = leadership.church.cidade || localStorage.getItem("church_city") || "Valparaíso - SP";
+  const pastorName = leadership.pastor.name || "Pastor Presidente / Titular";
+  const tesoureiroName = leadership.tesoureiro.name || "1º Tesoureiro(a) Geral";
 
   // Load transactions linked to this member for the year
   const contributionsByMonth = useMemo(() => {
@@ -118,6 +135,13 @@ export function DeclaracaoContribuicaoIrpfModal({
     });
   };
 
+  const handleDownloadPdf = async () => {
+    await downloadElementAsPdf(
+      "declaracao-irpf-print-area",
+      `Declaracao_IRPF_${(activeMember?.name || "Membro").replace(/\s+/g, "_")}_${selectedYear}.pdf`
+    );
+  };
+
   const todayStr = new Intl.DateTimeFormat("pt-BR", {
     day: "numeric",
     month: "long",
@@ -138,9 +162,14 @@ export function DeclaracaoContribuicaoIrpfModal({
                 Comprovante oficial de dízimos e ofertas para declaração de imposto de renda da pessoa física.
               </DialogDescription>
             </div>
-            <Button onClick={handlePrint} className="bg-primary hover:bg-primary/90 text-primary-foreground shadow-xs font-semibold">
-              <Printer className="w-4 h-4 mr-2" /> Imprimir Declaração
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" onClick={handleDownloadPdf} className="font-semibold">
+                <Download className="w-4 h-4 mr-2" /> Baixar PDF
+              </Button>
+              <Button onClick={handlePrint} className="bg-primary hover:bg-primary/90 text-primary-foreground shadow-xs font-semibold">
+                <Printer className="w-4 h-4 mr-2" /> Imprimir Declaração
+              </Button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-4 pt-3">
@@ -184,7 +213,12 @@ export function DeclaracaoContribuicaoIrpfModal({
           <div className="border-b-2 border-slate-900 pb-4 flex items-center justify-between gap-4">
             <div className="flex items-center gap-4">
               {churchLogo ? (
-                <img src={churchLogo} alt="Logo da Igreja" className="w-16 h-16 object-contain" />
+                <img
+                  src={churchLogo}
+                  alt="Logo da Igreja"
+                  crossOrigin={/^https?:\/\//i.test(churchLogo) ? "anonymous" : undefined}
+                  className="w-16 h-16 object-contain"
+                />
               ) : (
                 <div className="w-16 h-16 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-xl">
                   IM
@@ -284,12 +318,18 @@ export function DeclaracaoContribuicaoIrpfModal({
             </p>
 
             <div className="grid grid-cols-2 gap-8 text-center text-xs">
-              <div className="flex flex-col items-center">
+              <div className="flex flex-col items-center justify-end">
+                {leadership.pastor.signatureUrl && (
+                  <img src={leadership.pastor.signatureUrl} alt="Assinatura Pastor" className="h-11 w-auto object-contain mb-1" />
+                )}
                 <div className="w-56 border-b border-slate-800 mb-1"></div>
                 <span className="font-bold text-slate-900">{pastorName}</span>
                 <span className="text-slate-500 text-[11px]">Pastor Presidente / Dirigente</span>
               </div>
-              <div className="flex flex-col items-center">
+              <div className="flex flex-col items-center justify-end">
+                {leadership.tesoureiro.signatureUrl && (
+                  <img src={leadership.tesoureiro.signatureUrl} alt="Assinatura Tesoureiro" className="h-11 w-auto object-contain mb-1" />
+                )}
                 <div className="w-56 border-b border-slate-800 mb-1"></div>
                 <span className="font-bold text-slate-900">{tesoureiroName}</span>
                 <span className="text-slate-500 text-[11px]">1º Tesoureiro Geral</span>

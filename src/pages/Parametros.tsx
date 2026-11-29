@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
 import { toast } from "sonner"
 import { useAuth } from "@/contexts/AuthContext"
 import { useBranch } from "@/contexts/BranchContext"
@@ -12,10 +13,12 @@ import { cnpj as cnpjValidator } from "cpf-cnpj-validator"
 import { useNavigate } from "react-router-dom"
 import { Building2, Palette, Sparkles, Zap, History, MessageCircle } from "lucide-react"
 import { DigitalSignatureField } from "@/components/common/DigitalSignatureField"
-import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper"
+import { getRegisteredChurchLogo, isFallbackDefaultLogo } from "@/lib/churchLogoHelper"
+import { mergeChurchConfigs, sanitizeChurchConfigObj, normalizeLogoToPngDataUrl, saveChurchConfigToFirestore } from "@/lib/churchConfigSync"
 import { useAiCredits } from "@/contexts/AiCreditsContext"
 import { AiCreditsBadge } from "@/components/common/AiCreditsBadge"
 import { removeImageBackground } from "@/lib/imageBackgroundRemover"
+import { isDemoSession, getDemoChurchName } from "@/lib/demoSandbox"
 
 const MESES = [
   "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", 
@@ -50,7 +53,7 @@ const defaultConfig = {
   secretario2Email: "",
   secretario2SignatureUrl: "",
   secretario2SignatureFileName: "",
-  tesoureiro1: "Carlos Roberto",
+  tesoureiro1: "",
   tesoureiro1Telefone: "",
   tesoureiro1Email: "",
   tesoureiro1SignatureUrl: "",
@@ -60,6 +63,7 @@ const defaultConfig = {
   tesoureiro2Email: "",
   tesoureiro2SignatureUrl: "",
   tesoureiro2SignatureFileName: "",
+  usarConselhoFiscal: true,
   conselhoFiscal1: "",
   conselhoFiscal1Telefone: "",
   conselhoFiscal1Email: "",
@@ -86,7 +90,7 @@ const defaultConfig = {
   secretarySignatureFileName: "",
   tesoureiroSignatureUrl: "",
   tesoureiroSignatureFileName: "",
-  pastorPresidente: "Pr. Carlito Carvalho Rodrigues",
+  pastorPresidente: "",
   pastorPresidenteCodigoCredencial: "",
   pastorPresidenteSignatureUrl: "",
   pastorPresidenteSignatureFileName: "",
@@ -109,7 +113,20 @@ export function Parametros() {
     return activeBranch && activeBranch !== 'all' ? activeBranch : 'sede'
   })
 
-  const [churchData, setChurchData] = useState(defaultConfig)
+  const [churchData, setChurchData] = useState(() =>
+    isDemoSession()
+      ? {
+          ...defaultConfig,
+          nome: getDemoChurchName(),
+          cnpj: "",
+          endereco: "",
+          bairro: "",
+          cidade: "",
+          cep: "",
+          pastorTitular: "",
+        }
+      : defaultConfig
+  )
 
   const getBranchConfigKey = (bId: string) => {
     return bId === 'sede' || !bId || bId === 'all' ? 'churchConfig' : `churchConfig_${bId}`
@@ -121,36 +138,53 @@ export function Parametros() {
     const globalSaved = localStorage.getItem('churchConfig')
     const branchObj = branches.find(b => b.id === bId)
 
-    let base = { ...defaultConfig }
+    let base: any = isDemoSession()
+      ? {
+          ...defaultConfig,
+          nome: getDemoChurchName(),
+          cnpj: "",
+          endereco: "",
+          bairro: "",
+          cidade: "",
+          cep: "",
+          pastorTitular: "",
+        }
+      : { ...defaultConfig }
+
     if (globalSaved) {
-      try { 
-        const parsedG = JSON.parse(globalSaved)
-        base = { ...base, ...parsedG } 
+      try {
+        base = mergeChurchConfigs(base, JSON.parse(globalSaved))
       } catch (e) {}
     }
 
-    if (!base.logoDataUrl) {
-      base.logoDataUrl = getRegisteredChurchLogo(bId)
+    // Se a Sede ainda não possui logo em base, verifica outras chaves reais cadastradas (sem gravar SVG fallback)
+    if (!base.logoDataUrl || isFallbackDefaultLogo(base.logoDataUrl)) {
+      const registered = getRegisteredChurchLogo(bId)
+      if (registered && !isFallbackDefaultLogo(registered)) {
+        base.logoDataUrl = registered
+      } else {
+        base.logoDataUrl = ""
+      }
     }
 
-    if (specificSaved) {
+    if (specificSaved && key !== 'churchConfig') {
       try {
-        const parsedSpecific = JSON.parse(specificSaved)
-        const merged: any = { ...base }
-        for (const [k, v] of Object.entries(parsedSpecific)) {
-          if (v !== "" && v !== null && v !== undefined) {
-            merged[k] = v
-          }
-        }
-        if (!merged.logoDataUrl) {
-          merged.logoDataUrl = base.logoDataUrl || getRegisteredChurchLogo(bId)
+        const parsedSpecific = sanitizeChurchConfigObj(JSON.parse(specificSaved))
+        const merged = mergeChurchConfigs(base, parsedSpecific)
+        if (branchObj && branchObj.type !== 'sede') {
+          if (branchObj.name && !parsedSpecific.nome) merged.nome = branchObj.name
+          if (branchObj.cnpj && !parsedSpecific.cnpj) merged.cnpj = branchObj.cnpj
+          if (branchObj.address && !parsedSpecific.endereco) merged.endereco = branchObj.address
+          if (branchObj.bairro && !parsedSpecific.bairro) merged.bairro = branchObj.bairro
+          if (branchObj.cidade && !parsedSpecific.cidade) merged.cidade = branchObj.cidade
+          if (branchObj.pastor && !parsedSpecific.pastorTitular) merged.pastorTitular = branchObj.pastor
         }
         setChurchData(merged)
         return
       } catch (e) {}
     }
 
-    // Se é uma filial e não tinha config separada ainda
+    // Se é uma filial e não tinha config separada ainda, herda dados + logotipo da Sede
     if (branchObj && branchObj.type !== 'sede') {
       setChurchData({
         ...base,
@@ -160,7 +194,6 @@ export function Parametros() {
         bairro: branchObj.bairro || base.bairro,
         cidade: branchObj.cidade || base.cidade,
         pastorTitular: branchObj.pastor || base.pastorTitular,
-        logoDataUrl: base.logoDataUrl || getRegisteredChurchLogo(bId)
       })
     } else {
       setChurchData(base)
@@ -213,43 +246,58 @@ export function Parametros() {
         toast.error("CNPJ inválido. Verifique o número digitado.");
         return;
     }
-    const key = getBranchConfigKey(selectedBranchId)
-    localStorage.setItem(key, JSON.stringify(churchData))
 
-    if (churchData.logoDataUrl) {
-      localStorage.setItem("churchLogoDataUrl", churchData.logoDataUrl)
-      localStorage.setItem("church_logo", churchData.logoDataUrl)
+    const sanitizedData = sanitizeChurchConfigObj(churchData)
+    const hasRealLogo = Boolean(sanitizedData.logoDataUrl && !isFallbackDefaultLogo(sanitizedData.logoDataUrl))
+    if (hasRealLogo && sanitizedData.logoDataUrl.startsWith("data:image/svg+xml")) {
+      sanitizedData.logoDataUrl = await normalizeLogoToPngDataUrl(sanitizedData.logoDataUrl, 400)
+    }
+
+    const key = getBranchConfigKey(selectedBranchId)
+    localStorage.setItem(key, JSON.stringify(sanitizedData))
+
+    if (hasRealLogo) {
+      localStorage.setItem("churchLogoDataUrl", sanitizedData.logoDataUrl)
+      localStorage.setItem("church_logo", sanitizedData.logoDataUrl)
+    } else if (selectedBranchId === 'sede' || selectedBranchId === 'all') {
+      localStorage.removeItem("churchLogoDataUrl")
+      localStorage.removeItem("church_logo")
     }
 
     if (selectedBranchId === 'sede' || selectedBranchId === 'all') {
-      localStorage.setItem("churchConfig", JSON.stringify(churchData))
+      localStorage.setItem("churchConfig", JSON.stringify(sanitizedData))
     } else {
       try {
         const globalRaw = localStorage.getItem("churchConfig")
-        let globalObj = globalRaw ? JSON.parse(globalRaw) : {}
-        if (!globalObj.logoDataUrl && churchData.logoDataUrl) {
-          globalObj.logoDataUrl = churchData.logoDataUrl
+        let globalObj = globalRaw ? sanitizeChurchConfigObj(JSON.parse(globalRaw)) : {}
+        if ((!globalObj.logoDataUrl || isFallbackDefaultLogo(globalObj.logoDataUrl)) && hasRealLogo) {
+          globalObj.logoDataUrl = sanitizedData.logoDataUrl
+          globalObj.logoFileName = sanitizedData.logoFileName || globalObj.logoFileName
           localStorage.setItem("churchConfig", JSON.stringify(globalObj))
         }
       } catch {}
     }
 
+    // Persiste no Firestore (church_config) para compartilhar com todos os relatórios e dispositivos
+    await saveChurchConfigToFirestore(selectedBranchId, sanitizedData)
+
     if (selectedBranchId && selectedBranchId !== 'all') {
       try {
         await updateBranch(selectedBranchId, {
-          name: churchData.nome,
-          address: churchData.endereco,
-          cnpj: churchData.cnpj,
-          pastor: churchData.pastorTitular,
-          phone: churchData.pastorTelefone || churchData.tesoureiro1Telefone,
-          bairro: churchData.bairro,
-          cidade: churchData.cidade
+          name: sanitizedData.nome,
+          address: sanitizedData.endereco,
+          cnpj: sanitizedData.cnpj,
+          pastor: sanitizedData.pastorTitular,
+          phone: sanitizedData.pastorTelefone || sanitizedData.tesoureiro1Telefone,
+          bairro: sanitizedData.bairro,
+          cidade: sanitizedData.cidade
         })
       } catch (err) {
         console.error("Erro ao atualizar filial no Firestore:", err)
       }
     }
 
+    setChurchData(sanitizedData)
     window.dispatchEvent(new Event("churchConfigUpdated"))
     window.dispatchEvent(new Event("storage"))
     toast.success(`Parâmetros salvos com sucesso para ${activeBranchName}!`)
@@ -679,13 +727,28 @@ export function Parametros() {
 
             {/* Conselho Fiscal (Fiscalização e Balanços) */}
             <div className="pt-6 mt-6 border-t border-border">
-              <div className="flex items-center justify-between mb-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-500 uppercase tracking-wider">Conselho Fiscal</h3>
                   <p className="text-xs text-muted-foreground mt-0.5">Membros responsáveis pela conferência e assinatura de balancetes contábeis e fiscais.</p>
                 </div>
+                <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-lg border bg-muted/40 shrink-0">
+                  <Switch
+                    id="usarConselhoFiscal"
+                    checked={churchData.usarConselhoFiscal !== false}
+                    onCheckedChange={(checked) => setChurchData(prev => ({ ...prev, usarConselhoFiscal: checked }))}
+                  />
+                  <Label htmlFor="usarConselhoFiscal" className="text-xs font-semibold cursor-pointer">
+                    {churchData.usarConselhoFiscal !== false ? "Cadastrar / Incluir nos Documentos" : "Não Cadastrar / Ocultar"}
+                  </Label>
+                </div>
               </div>
-              
+
+              {churchData.usarConselhoFiscal === false ? (
+                <div className="p-4 border border-dashed rounded-xl bg-muted/20 text-xs text-muted-foreground">
+                  Conselho Fiscal desabilitado para esta unidade. Capas de pasta, balancetes e relatórios financeiros exibirão apenas as assinaturas da Diretoria (Pastor Titular e Tesouraria), podendo ser reativado a qualquer momento.
+                </div>
+              ) : (
               <div className="space-y-4">
                 {/* 1º Membro / Relator */}
                 <div className="space-y-3 p-4 border rounded-xl bg-card/60 shadow-xs">
@@ -771,6 +834,7 @@ export function Parametros() {
                   />
                 </div>
               </div>
+              )}
             </div>
 
             {/* Patrimônio & Zeladoria */}
@@ -831,20 +895,23 @@ export function Parametros() {
                         const reader = new FileReader();
                         reader.onloadend = async () => {
                           const rawData = reader.result as string;
-                          toast.info("Processando logotipo e removendo pano de fundo...");
+                          toast.info("Processando logotipo em alta definição...");
                           try {
-                            const cleanLogo = await removeImageBackground(rawData);
+                            const normalized = await normalizeLogoToPngDataUrl(rawData, 512);
+                            const cleanLogo = await removeImageBackground(normalized);
+                            const finalLogo = await normalizeLogoToPngDataUrl(cleanLogo, 400);
                             setChurchData(prev => ({
                               ...prev,
                               logoFileName: file.name,
-                              logoDataUrl: cleanLogo,
+                              logoDataUrl: finalLogo,
                             }));
-                            toast.success("Logotipo importado com fundo 100% transparente!");
+                            toast.success("Logotipo importado e otimizado para todos os relatórios!");
                           } catch {
+                            const fallbackPng = await normalizeLogoToPngDataUrl(rawData, 400);
                             setChurchData(prev => ({
                               ...prev,
                               logoFileName: file.name,
-                              logoDataUrl: rawData,
+                              logoDataUrl: fallbackPng,
                             }));
                             toast.success("Logotipo importado com sucesso!");
                           }
@@ -853,38 +920,59 @@ export function Parametros() {
                       }
                     }}
                   />
-                  {churchData.logoDataUrl && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={async () => {
-                        toast.info("Removendo pano de fundo da logo atual...");
-                        try {
-                          const cleanLogo = await removeImageBackground(churchData.logoDataUrl);
+                  {churchData.logoDataUrl && !isFallbackDefaultLogo(churchData.logoDataUrl) && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={async () => {
+                          toast.info("Removendo pano de fundo da logo atual...");
+                          try {
+                            const cleanLogo = await removeImageBackground(churchData.logoDataUrl);
+                            const finalLogo = await normalizeLogoToPngDataUrl(cleanLogo, 400);
+                            setChurchData(prev => ({
+                              ...prev,
+                              logoDataUrl: finalLogo,
+                            }));
+                            toast.success("Pano de fundo removido com sucesso (fundo transparente)!");
+                          } catch (err) {
+                            toast.error("Erro ao processar imagem.");
+                          }
+                        }}
+                        className="shrink-0 text-xs font-bold text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 gap-1.5"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                        Remover Fundo da Logo
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
                           setChurchData(prev => ({
                             ...prev,
-                            logoDataUrl: cleanLogo,
+                            logoFileName: "",
+                            logoDataUrl: "",
                           }));
-                          toast.success("Pano de fundo removido com sucesso (fundo transparente)!");
-                        } catch (err) {
-                          toast.error("Erro ao processar imagem.");
-                        }
-                      }}
-                      className="shrink-0 text-xs font-bold text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 gap-1.5"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                      Remover Fundo da Logo
-                    </Button>
+                          toast.info("Logotipo removido desta seleção. Clique em 'Salvar Alterações' para confirmar.");
+                        }}
+                        className="shrink-0 text-xs font-semibold text-destructive hover:bg-destructive/10"
+                      >
+                        Remover Logo
+                      </Button>
+                    </>
                   )}
                 </div>
 
-                {churchData.logoFileName && (
+                {churchData.logoDataUrl && !isFallbackDefaultLogo(churchData.logoDataUrl) && (
                   <div className="mt-2 p-3 rounded-xl border border-border/70 bg-card/50 space-y-2">
                     <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>Arquivo atual: <strong>{churchData.logoFileName}</strong></span>
+                      <span>
+                        Arquivo atual: <strong>{churchData.logoFileName || "Logotipo Oficial Salvo nos Parâmetros"}</strong>
+                      </span>
                       <span className="text-emerald-600 dark:text-emerald-400 font-semibold text-[11px]">
-                        ✓ Pronto para Carteirinha & Relatórios
+                        ✓ Aplicado em Carteirinhas & Todos os Relatórios
                       </span>
                     </div>
 
@@ -893,22 +981,14 @@ export function Parametros() {
                       <div className="flex flex-col items-center">
                         <span className="text-[10px] text-muted-foreground mb-1 font-medium">Fundo Claro</span>
                         <div className="w-24 h-24 bg-slate-100 dark:bg-slate-800 rounded-lg flex items-center justify-center border border-border overflow-hidden p-2 shadow-2xs">
-                          {churchData.logoDataUrl ? (
-                            <img src={churchData.logoDataUrl} alt="Logo Claro" className="w-full h-full object-contain" />
-                          ) : (
-                            <span className="text-xs text-muted-foreground text-center">Sem logo</span>
-                          )}
+                          <img src={churchData.logoDataUrl} alt="Logo Claro" className="w-full h-full object-contain" />
                         </div>
                       </div>
 
                       <div className="flex flex-col items-center">
                         <span className="text-[10px] text-muted-foreground mb-1 font-medium">Fundo Escuro (Carteirinha)</span>
                         <div className="w-24 h-24 bg-slate-950 rounded-lg flex items-center justify-center border border-slate-800 overflow-hidden p-2 shadow-2xs">
-                          {churchData.logoDataUrl ? (
-                            <img src={churchData.logoDataUrl} alt="Logo Escuro" className="w-full h-full object-contain" />
-                          ) : (
-                            <span className="text-xs text-slate-500 text-center">Sem logo</span>
-                          )}
+                          <img src={churchData.logoDataUrl} alt="Logo Escuro" className="w-full h-full object-contain" />
                         </div>
                       </div>
                     </div>

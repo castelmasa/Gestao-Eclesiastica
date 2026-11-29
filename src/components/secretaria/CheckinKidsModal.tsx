@@ -36,7 +36,7 @@ import {
 import { toast } from "sonner";
 import { printDocument, downloadElementAsPdf, downloadElementAsImage } from "@/lib/printUtils";
 import { db } from "@/lib/firebase";
-import { collection, onSnapshot, addDoc, updateDoc, doc, serverTimestamp } from "firebase/firestore";
+import { collection, onSnapshot, addDoc, updateDoc, doc, serverTimestamp } from "@/lib/sandboxFirestore";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
 import { BarcodeGenerator } from "@/components/common/BarcodeGenerator";
 import { useBranch } from "@/contexts/BranchContext";
@@ -84,15 +84,26 @@ export function CheckinKidsModal({
   churchName,
   activeBranchName: branchNameProp
 }: CheckinKidsModalProps) {
-  const { activeBranch, activeBranchName: branchCtxName } = useBranch();
+  const { activeBranch, branches, activeBranchName: branchCtxName } = useBranch();
   const effectiveBranchName = branchNameProp || branchCtxName || "Templo Sede";
+  const [configVersion, setConfigVersion] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
 
   // Obter Dados Oficiais da Igreja e Pastor do módulo de Parâmetros
-  const leadership = getChurchLeadershipConfig(activeBranch);
+  const leadership = useMemo(() => getChurchLeadershipConfig(activeBranch, branches), [activeBranch, branches, isOpen, configVersion]);
   const resolvedChurchName = (churchName && !churchName.includes("Manancial"))
     ? churchName
     : (leadership.church.name || effectiveBranchName || "Igreja Evangélica Pentecostal O Brasil para Cristo");
-  const pastorName = leadership.pastor.name || "Pr. Samuel de Oliveira";
+  const pastorName = leadership.pastor.name || "Pastor Titular";
 
   const [records, setRecords] = useState<KidsCheckinRecord[]>([]);
   const [activeTab, setActiveTab] = useState<"novo" | "ativos" | "historico">("novo");
@@ -228,9 +239,24 @@ export function CheckinKidsModal({
     }, 120);
   };
 
+  const ensureKidsPrintMounted = async (): Promise<boolean> => {
+    if (document.getElementById("kids-badge-global-print-area")) return true;
+    setIsPrintModalOpen(true);
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      if (document.getElementById("kids-badge-global-print-area")) return true;
+    }
+    return Boolean(document.getElementById("kids-badge-global-print-area"));
+  };
+
   const handleDownloadPdfCanhotos = async (record: KidsCheckinRecord) => {
     setPrintTargetChild(record);
     const toastId = toast.loading("Gerando arquivo PDF dos canhotos de segurança...");
+    const ready = await ensureKidsPrintMounted();
+    if (!ready) {
+      toast.error("Área de impressão não disponível.", { id: toastId });
+      return;
+    }
     const success = await downloadElementAsPdf(
       "kids-badge-global-print-area",
       `Canhotos_Kids_${record.childName.replace(/\s+/g, '_')}_${record.securityCode}.pdf`
@@ -244,6 +270,11 @@ export function CheckinKidsModal({
 
   const handleDownloadImageCanhotos = async (record: KidsCheckinRecord) => {
     setPrintTargetChild(record);
+    const ready = await ensureKidsPrintMounted();
+    if (!ready) {
+      toast.error("Área de visualização não disponível.");
+      return;
+    }
     await downloadElementAsImage(
       "kids-badge-global-print-area",
       `Canhotos_Kids_${record.childName.replace(/\s+/g, '_')}_${record.securityCode}.png`

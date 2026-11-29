@@ -7,11 +7,14 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Search, FileText, Eye, Download, Bug, ShieldAlert, UserCheck, CheckCircle2, Clock } from "lucide-react";
-import { collection, query, orderBy, limit, onSnapshot } from "firebase/firestore";
+import { collection, query, orderBy, limit, onSnapshot } from "@/lib/sandboxFirestore";
 import { db } from "@/lib/firebase";
 import { ErrorLogsViewer } from "@/components/admin/ErrorLogsViewer";
+import { drawSafeChurchReportHeader } from "@/lib/churchLogoHelper";
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 
 export function Auditoria() {
   const [logs, setLogs] = useState<any[]>([]);
@@ -59,6 +62,7 @@ export function Auditoria() {
   }, []);
 
   const [searchTerm, setSearchTerm] = useState("");
+  const [reportSortOrder, setReportSortOrder] = useState<"data-desc" | "data-asc" | "usuario-asc" | "usuario-desc" | "acao-asc">("data-desc");
   const [activeTab, setActiveTab] = useState("acoes");
   const [selectedSnapshot, setSelectedSnapshot] = useState<any>(null);
 
@@ -80,10 +84,21 @@ export function Auditoria() {
 
   const exportToPDF = () => {
     const doc = new jsPDF()
-    doc.setFontSize(16)
-    doc.text("Relatório de Auditoria", 14, 20)
-    doc.setFontSize(10)
-    doc.text(`Data: ${new Date().toLocaleDateString('pt-BR')}`, 14, 28)
+    const leadership = getChurchLeadershipConfig()
+    const headerRes = drawSafeChurchReportHeader(doc, {
+      title: "RELATÓRIO DE AUDITORIA DO SISTEMA",
+      subtitle: `Emissão: ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`,
+      churchData: {
+        nome: leadership.church.name,
+        endereco: leadership.church.address,
+        cidade: leadership.church.cidade,
+        cnpj: leadership.church.cnpj,
+        logoDataUrl: leadership.church.logoUrl
+      },
+      leftMargin: 14,
+      rightMargin: 14,
+      topY: 10
+    })
     
     const tableData = filteredLogs.map(log => [
       new Date(log.date || log.createdAt).toLocaleString('pt-BR'),
@@ -93,13 +108,29 @@ export function Auditoria() {
     ]);
     
     autoTable(doc, {
-      startY: 35,
+      startY: headerRes.nextY,
+      margin: { top: 20, left: 14, right: 14, bottom: 22 },
+      rowPageBreak: 'avoid',
       head: [['Data/Hora', 'Usuário', 'Ação', 'Detalhes']],
       body: tableData,
       theme: 'grid',
       styles: { fontSize: 8 },
       headStyles: { fillColor: [41, 128, 185] }
     })
+
+    const pageCount = doc.getNumberOfPages();
+    const todayStr = new Date().toLocaleDateString('pt-BR');
+    for (let i = 1; i <= pageCount; i++) {
+      doc.setPage(i);
+      doc.setDrawColor(180, 180, 180);
+      doc.setLineWidth(0.3);
+      doc.line(14, 283, 196, 283);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(8.5);
+      doc.setTextColor(70, 70, 70);
+      doc.text(`Emitido em ${todayStr}`, 14, 288);
+      doc.text(`Página ${i} de ${pageCount}`, 196, 288, { align: "right" });
+    }
     
     doc.save("auditoria.pdf")
   }
@@ -120,11 +151,21 @@ export function Auditoria() {
 
   
 
-  const filteredLogs = logs.filter(log =>
-    log.action.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    log.details.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    log.user.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const filteredLogs = logs
+    .filter(log =>
+      log.action.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      log.details.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      log.user.toLowerCase().includes(searchTerm.toLowerCase())
+    )
+    .sort((a, b) => {
+      const dateA = a.date || a.createdAt || "";
+      const dateB = b.date || b.createdAt || "";
+      if (reportSortOrder === "data-asc") return String(dateA).localeCompare(String(dateB));
+      if (reportSortOrder === "usuario-asc") return (a.user || "").localeCompare(b.user || "", "pt-BR", { sensitivity: "base" });
+      if (reportSortOrder === "usuario-desc") return (b.user || "").localeCompare(a.user || "", "pt-BR", { sensitivity: "base" });
+      if (reportSortOrder === "acao-asc") return (a.action || "").localeCompare(b.action || "", "pt-BR", { sensitivity: "base" });
+      return String(dateB).localeCompare(String(dateA));
+    });
 
   return (
     <div className="space-y-6">
@@ -165,8 +206,8 @@ export function Auditoria() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="flex items-center gap-4 mb-6">
-            <div className="relative flex-1 max-w-sm">
+          <div className="flex flex-wrap items-center gap-3 mb-6">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
               <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
                 type="search"
@@ -176,6 +217,18 @@ export function Auditoria() {
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
             </div>
+            <Select value={reportSortOrder} onValueChange={(v: any) => setReportSortOrder(v)}>
+              <SelectTrigger className="w-[210px] h-9 text-xs">
+                <SelectValue placeholder="Ordem de Impressão" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="data-desc">Data/Hora (Mais recente)</SelectItem>
+                <SelectItem value="data-asc">Data/Hora (Mais antiga)</SelectItem>
+                <SelectItem value="usuario-asc">Usuário (A - Z)</SelectItem>
+                <SelectItem value="usuario-desc">Usuário (Z - A)</SelectItem>
+                <SelectItem value="acao-asc">Tipo de Ação (A - Z)</SelectItem>
+              </SelectContent>
+            </Select>
             <div className="flex gap-2">
               <Button variant="outline" size="sm" onClick={exportToPDF}>
                 <FileText className="mr-2 h-4 w-4" /> PDF

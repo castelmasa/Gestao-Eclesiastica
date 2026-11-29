@@ -45,6 +45,7 @@ import {
 import { downloadElementAsPdf, openElementInNewTabForPrint } from "@/lib/printUtils";
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
+import { useBranch } from "@/contexts/BranchContext";
 
 export interface BankReconciliationModalProps {
   isOpen: boolean;
@@ -69,13 +70,26 @@ export function BankReconciliationModal({
   const [activeTab, setActiveTab] = useState<"pending" | "matched" | "missing_bank" | "all">("pending");
   const [addingTxId, setAddingTxId] = useState<string | null>(null);
 
+  const { branches } = useBranch();
+  const [configVersion, setConfigVersion] = useState(0);
+
+  React.useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
   const churchLeadership = useMemo(() => {
-    return getChurchLeadershipConfig(branchId);
-  }, [branchId]);
+    return getChurchLeadershipConfig(branchId, branches);
+  }, [branchId, branches, isOpen, configVersion]);
 
   const registeredLogo = useMemo(() => {
     return getRegisteredChurchLogo(branchId);
-  }, [branchId]);
+  }, [branchId, isOpen, configVersion]);
 
   // Handler de upload de arquivo (OFX, XLSX, CSV)
   const handleFileUpload = async (file: File) => {
@@ -712,12 +726,18 @@ export function BankReconciliationModal({
                 </table>
 
                 <div className="pt-8 border-t-2 border-slate-900 grid grid-cols-2 gap-8 text-center text-xs">
-                  <div>
-                    <div className="border-b border-slate-800 pb-1 font-semibold">{churchLeadership.tesoureiro.name || "1º Tesoureiro"}</div>
-                    <div className="font-bold uppercase text-[10px] mt-1">1º Tesoureiro / Responsável</div>
+                  <div className="flex flex-col items-center">
+                    {churchLeadership.tesoureiro.signatureUrl && (
+                      <img src={churchLeadership.tesoureiro.signatureUrl} alt="Assinatura Tesoureiro" className="h-10 w-auto object-contain mb-1" />
+                    )}
+                    <div className="w-full border-b border-slate-800 pb-1 font-semibold">{churchLeadership.tesoureiro.name || "1º Tesoureiro(a)"}</div>
+                    <div className="font-bold uppercase text-[10px] mt-1">1º Tesoureiro(a) / Responsável</div>
                   </div>
-                  <div>
-                    <div className="border-b border-slate-800 pb-1 font-semibold">{churchLeadership.pastor.name || "Pastor Titular"}</div>
+                  <div className="flex flex-col items-center">
+                    {churchLeadership.pastor.signatureUrl && (
+                      <img src={churchLeadership.pastor.signatureUrl} alt="Assinatura Pastor" className="h-10 w-auto object-contain mb-1" />
+                    )}
+                    <div className="w-full border-b border-slate-800 pb-1 font-semibold">{churchLeadership.pastor.name || "Pastor Titular"}</div>
                     <div className="font-bold uppercase text-[10px] mt-1">Pastor Titular / Presidente</div>
                   </div>
                 </div>

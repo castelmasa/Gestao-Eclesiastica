@@ -1,5 +1,5 @@
 import { db } from "@/lib/firebase";
-import { collection, addDoc, serverTimestamp } from "firebase/firestore";
+import { collection, addDoc, serverTimestamp } from "@/lib/sandboxFirestore";
 
 export async function logAction(action: string, details: string, user: string, status: 'success' | 'failed' = 'success', errorDetails?: string) {
   try {

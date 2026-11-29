@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useMemo } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
-import { doc, getDoc, collection, getDocs } from "firebase/firestore";
+import { doc, getDoc, collection, getDocs } from "@/lib/sandboxFirestore";
 import { db } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -119,30 +119,52 @@ export function CarteirinhaMembroPublica() {
     loadMember();
   }, [memberId, searchParams]);
 
-  // Carrega configuração da igreja
+  // Carrega configuração da igreja (Parâmetros)
+  const [firestoreChurchConfig, setFirestoreChurchConfig] = useState<any>(null);
+  useEffect(() => {
+    const loadRemoteConfig = async () => {
+      try {
+        const bId = member?.branchId;
+        if (bId && bId !== "all" && bId !== "sede") {
+          const bSnap = await getDoc(doc(db, "church_config", `branch_${bId}`));
+          if (bSnap.exists()) {
+            setFirestoreChurchConfig(bSnap.data());
+            return;
+          }
+        }
+        const mSnap = await getDoc(doc(db, "church_config", "main"));
+        if (mSnap.exists()) setFirestoreChurchConfig(mSnap.data());
+      } catch {}
+    };
+    loadRemoteConfig();
+  }, [member?.branchId]);
+
   const churchConfig = useMemo(() => {
+    let local: any = {};
     try {
       const raw = localStorage.getItem("churchConfig");
-      if (raw) return JSON.parse(raw);
+      if (raw) local = JSON.parse(raw);
     } catch {}
+    const merged = { ...(firestoreChurchConfig || {}), ...local };
     return {
-      nome: "Igreja Evangélica Pentecostal O Brasil para Cristo",
-      cnpj: "51.105.484/0001-74",
-      cidade: "Valparaíso - SP",
-      pastorTitular: "Pr. Carlito Carvalho Rodrigues",
+      nome: merged.nome || "Igreja Evangélica Pentecostal O Brasil para Cristo",
+      cnpj: merged.cnpj || "",
+      cidade: merged.cidade || "",
+      pastorTitular: merged.pastorTitular || "",
+      pastorPresidente: merged.pastorPresidente || "",
     };
-  }, []);
+  }, [firestoreChurchConfig]);
 
   // Hooks do tema, logo e liderança carregados no topo incondicionalmente
   const cardTheme = useMemo(() => getSavedCardTheme(), []);
   const registeredLogo = useMemo(() => getRegisteredChurchLogo(member?.branchId || "all"), [member?.branchId]);
-  const leadershipConfig = useMemo(() => getChurchLeadershipConfig(member?.branchId || "all"), [member?.branchId]);
+  const leadershipConfig = useMemo(() => getChurchLeadershipConfig(member?.branchId || "all"), [member?.branchId, firestoreChurchConfig]);
 
   const isObreiro = isObreiroAltarRole(member?.role);
   const activeBadgeLabel = cardTheme.badgeLabel || (isObreiro ? "CREDENCIAL MINISTERIAL" : "OFICIAL");
-  const pastorPresidenteName = leadershipConfig.pastorPresidente?.name || "Pr. Carlito Carvalho Rodrigues";
-  const pastorLocalName = leadershipConfig.pastorLocal?.name || churchConfig.pastorTitular;
-  const pastorPresidenteSig = leadershipConfig.pastorPresidente?.signatureUrl || "";
+  const pastorPresidenteName = leadershipConfig.pastorPresidente?.name || churchConfig.pastorPresidente || leadershipConfig.pastor.name || churchConfig.pastorTitular || "Pastor Presidente";
+  const pastorLocalName = leadershipConfig.pastorLocal?.name || churchConfig.pastorTitular || leadershipConfig.pastor.name || "Pastor Local";
+  const pastorPresidenteSig = leadershipConfig.pastorPresidente?.signatureUrl || leadershipConfig.pastor?.signatureUrl || "";
   const pastorLocalSig = leadershipConfig.pastorLocal?.signatureUrl || leadershipConfig.pastor?.signatureUrl || "";
   const pastorPresidenteCodigo = searchParams.get("ppc") || leadershipConfig.pastorPresidente?.codigoCredencial || "";
   const pastorLocalCodigo = searchParams.get("plc") || leadershipConfig.pastorLocal?.codigoCredencial || "";

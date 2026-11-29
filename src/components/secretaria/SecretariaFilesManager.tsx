@@ -36,7 +36,7 @@ import { ScannedSecretariaFile } from "./DocumentScannerModal"
 import { AttachmentViewerModal } from "@/components/AttachmentViewerModal"
 import { toast } from "sonner"
 import { db } from "@/lib/firebase"
-import { doc, deleteDoc, collection, getDocs, query } from "firebase/firestore"
+import { doc, deleteDoc, collection, getDocs, query } from "@/lib/sandboxFirestore"
 
 interface SecretariaFilesManagerProps {
   files: ScannedSecretariaFile[]

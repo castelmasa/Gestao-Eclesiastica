@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import {
   Dialog,
   DialogContent,
@@ -72,10 +72,22 @@ export function FormulariosFinanceirosSecretariaModal({
 
   const mesAnoReferencia = `${selectedMes} / ${selectedAno}`;
 
+  const [configVersion, setConfigVersion] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
   // Carrega institucional e liderança com base na congregação selecionada
   const leadership = useMemo(() => {
     return getChurchLeadershipConfig(selectedBranchId, branches);
-  }, [selectedBranchId, branches]);
+  }, [selectedBranchId, branches, isOpen, configVersion]);
 
   // Logotipo prioritário dos parâmetros da igreja
   const churchLogo = useMemo(() => {
@@ -92,11 +104,11 @@ export function FormulariosFinanceirosSecretariaModal({
   const churchAddress = `${leadership.church.address || churchData?.endereco || "Rua Bartolomeu Bueno, nº 629"}${leadership.church.bairro ? ` - ${leadership.church.bairro}` : ''} - ${leadership.church.cidade || "Valparaíso/SP"}`;
   const churchCnpj = leadership.church.cnpj || churchData?.cnpj || "51.105.484/0001-74";
 
-  const nomeTesoureiro = leadership.tesoureiro.name || "Carlos Roberto";
-  const tesoureiroSignature = leadership.tesoureiro.signatureUrl;
+  const nomeTesoureiro = leadership.tesoureiro.name || churchData?.tesoureiro1 || "1º Tesoureiro(a) Geral";
+  const tesoureiroSignature = leadership.tesoureiro.signatureUrl || churchData?.tesoureiro1SignatureUrl;
 
-  const nomePastor = leadership.pastor.name || "Pr. Samuel de Oliveira";
-  const pastorSignature = leadership.pastor.signatureUrl;
+  const nomePastor = leadership.pastor.name || churchData?.pastorTitular || "Pastor Presidente / Titular";
+  const pastorSignature = leadership.pastor.signatureUrl || churchData?.pastorSignatureUrl;
 
   const cf1Name = leadership.conselhoFiscal?.cf1?.name || "";
   const cf1Signature = leadership.conselhoFiscal?.cf1?.signatureUrl || "";
@@ -181,8 +193,8 @@ export function FormulariosFinanceirosSecretariaModal({
           </div>
         </div>
 
-        {/* Se for Fechamento de Caixa, adiciona o Conselho Fiscal */}
-        {isFechamento && (
+        {/* Se for Fechamento de Caixa e Conselho Fiscal estiver habilitado nos parâmetros, adiciona o Conselho Fiscal */}
+        {isFechamento && leadership.usarConselhoFiscal !== false && (
           <div className="pt-3 border-t border-dashed border-slate-400">
             <p className="text-[10px] font-black uppercase text-center tracking-widest text-slate-700 mb-3">
               COMISSÃO DE EXAME DE CONTAS / CONSELHO FISCAL

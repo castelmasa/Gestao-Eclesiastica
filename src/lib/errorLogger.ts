@@ -1,5 +1,5 @@
 import { db, auth } from "@/lib/firebase";
-import { collection, addDoc, serverTimestamp, query, orderBy, limit, getDocs, updateDoc, deleteDoc, doc } from "firebase/firestore";
+import { collection, addDoc, serverTimestamp, query, orderBy, limit, getDocs, updateDoc, deleteDoc, doc } from "@/lib/sandboxFirestore";
 
 export type ErrorSeverity = "critical" | "error" | "warning";
 export type ErrorSource = "ui" | "network" | "database" | "auth" | "unhandled" | "component_crash" | "processing";

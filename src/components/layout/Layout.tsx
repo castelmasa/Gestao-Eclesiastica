@@ -4,12 +4,12 @@ import { Outlet, Link, useNavigate, useLocation } from "react-router-dom"
 import { Sidebar } from "./Sidebar"
 import { Breadcrumbs } from "./Breadcrumbs"
 import { useState, useEffect, useMemo } from "react"
-import { Bell, Maximize, Minimize, Eye, Search, FileText, User, Archive, CalendarClock, PlusCircle, Accessibility, Menu, Building2, PanelLeftClose, PanelLeftOpen, Palette, Sparkles, Sun, Moon, Laptop, Check, Clock, CheckCircle2 } from "lucide-react"
+import { Bell, Maximize, Minimize, Eye, Search, FileText, User, Archive, CalendarClock, PlusCircle, Accessibility, Menu, Building2, PanelLeftClose, PanelLeftOpen, Palette, Sparkles, Sun, Moon, Laptop, Check, Clock, CheckCircle2, RotateCcw, Database } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Button } from "@/components/ui/button"
 import { PWAInstallButton } from "@/components/PWAInstallButton"
 import { useBranch } from "@/contexts/BranchContext"
-import { useAuth } from "@/contexts/AuthContext"
+import { useAuth, isRestrictedNewUser } from "@/contexts/AuthContext"
 import { useTheme } from "@/contexts/ThemeContext"
 import { useColorTheme, ColorTheme } from "@/contexts/ColorThemeContext"
 import { ChurchBranchSelector } from "./ChurchBranchSelector"
@@ -18,15 +18,17 @@ import { GlobalSearchCommandPalette } from "@/components/search/GlobalSearchComm
 import { ChurchLogo } from "@/components/ChurchLogo"
 import { AiCreditsBadge } from "@/components/common/AiCreditsBadge"
 import { AiCreditsModal } from "@/components/common/AiCreditsModal"
+import { isDemoSession, resetDemoSandboxData, seedDemoSampleData } from "@/lib/demoSandbox"
+import { closeTransientPopups, installDomLockObserver, unlockStaleModalLocks } from "@/lib/domLockGuard"
 
 import { db } from "@/lib/firebase"
-import { collection, onSnapshot, query, orderBy, limit, addDoc, serverTimestamp, updateDoc, doc, getDocs } from "firebase/firestore"
+import { collection, onSnapshot, query, orderBy, limit, addDoc, serverTimestamp, updateDoc, doc, getDocs } from "@/lib/sandboxFirestore"
 
 
 export function Layout() {
 
     const { user, logout } = useAuth();
-    const { activeBranch, setActiveBranch, branches, canChangeBranch, activeBranchName } = useBranch();
+    const isNovoUsuario = isRestrictedNewUser(user);
 
     // Controle de Período de Testes e Demonstração
     const isTrial = user?.status === 'trial' || user?.role === 'Demonstração / Testador';
@@ -47,22 +49,34 @@ export function Layout() {
   
   const [notifications, setNotifications] = useState<any[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [hideSidebar, setHideSidebar] = useState(() => localStorage.getItem("ui_hideSidebar") === "true");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const location = useLocation();
 
   useEffect(() => {
     setMobileMenuOpen(false);
-  }, [location.pathname]);
+    setIsNotifOpen(false);
+    setIsSearchOpen(false);
+    closeTransientPopups();
+    unlockStaleModalLocks(true);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    return installDomLockObserver();
+  }, []);
 
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => localStorage.getItem("ui_sidebar_collapsed") === "true");
 
   useEffect(() => {
     const handleToggle = () => setIsSidebarCollapsed(localStorage.getItem("ui_sidebar_collapsed") === "true");
+    const handleUiSetting = () => setHideSidebar(localStorage.getItem("ui_hideSidebar") === "true");
     window.addEventListener("ui_sidebar_toggle", handleToggle);
+    window.addEventListener("ui_setting_changed", handleUiSetting);
     window.addEventListener("storage", handleToggle);
     return () => {
       window.removeEventListener("ui_sidebar_toggle", handleToggle);
+      window.removeEventListener("ui_setting_changed", handleUiSetting);
       window.removeEventListener("storage", handleToggle);
     };
   }, []);
@@ -75,7 +89,7 @@ export function Layout() {
   };
 
   useEffect(() => {
-    if (!user) {
+    if (!user || isNovoUsuario) {
       setNotifications([]);
       setUnreadCount(0);
       return;
@@ -106,35 +120,12 @@ export function Layout() {
     );
 
     return () => unsubscribe();
-  }, [user]);
-
-  useEffect(() => {
-    const handleGlobalShortcuts = (e: KeyboardEvent) => {
-      // Ctrl+K or Cmd+K for search/quick actions
-      if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-        e.preventDefault();
-        setIsSearchOpen(true);
-      }
-      
-      // Ctrl+S or Cmd+S for save
-      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-        e.preventDefault();
-        window.dispatchEvent(new Event('app:save-record'));
-      }
-      
-      // Ctrl+N or Cmd+N for new record
-      if ((e.ctrlKey || e.metaKey) && e.key === 'n') {
-        e.preventDefault();
-        window.dispatchEvent(new Event('app:new-record'));
-      }
-    };
-    
-    window.addEventListener('keydown', handleGlobalShortcuts);
-    return () => window.removeEventListener('keydown', handleGlobalShortcuts);
-  }, []);
+  }, [user, isNovoUsuario]);
 
 
   useEffect(() => {
+    if (!user || isNovoUsuario) return;
+
     const checkDailyNotifications = async () => {
       const today = new Date().toISOString().split('T')[0];
       const lastChecked = localStorage.getItem('lastCheckedNotifs');
@@ -222,12 +213,14 @@ export function Layout() {
     };
     
     // Short delay to not block initial render
-    setTimeout(checkDailyNotifications, 2000);
-  }, []);
+    const timer = setTimeout(checkDailyNotifications, 2000);
+    return () => clearTimeout(timer);
+  }, [user, isNovoUsuario]);
 
 
   const markAsRead = async (id: string, link?: string) => {
      try {
+       setIsNotifOpen(false);
        await updateDoc(doc(db, 'notifications', id), { read: true });
        if (link) {
          navigate(link);
@@ -393,6 +386,7 @@ export function Layout() {
 
     // Verificações periódicas automáticas de Aniversários e Dizimistas Inativos
     const runScheduledChecks = async () => {
+      if (!user || isNovoUsuario) return;
       const today = new Date();
       const todayStr = today.toISOString().split('T')[0];
       const checkKey = `church_daily_auto_${todayStr}`;
@@ -503,36 +497,35 @@ export function Layout() {
         window.removeEventListener('app:birthday', handleBirthday);
         window.removeEventListener('app:inactive-tither', handleInactiveTither);
     };
-  }, []);
+  }, [user, isNovoUsuario]);
 
-  // Global Keyboard Shortcuts
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-        // Ctrl+N (or Cmd+N)
-        if ((e.ctrlKey || e.metaKey) && e.key === 'n') {
-            e.preventDefault();
-            window.dispatchEvent(new CustomEvent('app:new-record'));
-        }
-        // Ctrl+S (or Cmd+S)
-        if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-            e.preventDefault();
-            window.dispatchEvent(new CustomEvent('app:save-record'));
-        }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-  
+  const navigate = useNavigate();
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+
   useEffect(() => {
     const handleFullscreenChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
+      const fsEl = document.fullscreenElement || (document as any).webkitFullscreenElement;
+      setIsFullscreen(!!fsEl);
+      setIsNotifOpen(false);
+      closeTransientPopups();
+      unlockStaleModalLocks(false);
+      requestAnimationFrame(() => unlockStaleModalLocks(false));
+      window.setTimeout(() => {
+        unlockStaleModalLocks(false);
+        try {
+          if (document.activeElement?.hasAttribute("data-radix-focus-guard")) {
+            (document.activeElement as HTMLElement).blur();
+          }
+        } catch {}
+      }, 150);
     };
     document.addEventListener('fullscreenchange', handleFullscreenChange);
-    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+    };
   }, []);
-
-  
-  const navigate = useNavigate();
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -546,134 +539,24 @@ export function Layout() {
     }
   };
 
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
-
-  // Global search shortcut (Ctrl+K or Cmd+K)
+  // Global Keyboard Shortcuts (centralizado e sem listeners duplicados)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setIsSearchOpen(open => !open);
+        return;
       }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
-  const checkNotifications = () => {
-    const notifs = [];
-    
-    // Check pending docs
-    const docsStr = localStorage.getItem("churchDocumentHistory");
-    if (docsStr) {
-      const docs = JSON.parse(docsStr);
-      const pendingCount = docs.filter((d: any) => d.status === 'pendente').length;
-      if (pendingCount > 0) {
-        notifs.push({
-          id: 'docs',
-          title: 'Documentos Pendentes',
-          desc: `Você tem ${pendingCount} documento(s) aguardando aprovação.`,
-          link: '/secretaria'
-        });
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('app:new-record'));
+        return;
       }
-    }
-
-    // Check overdue maintenance (using status "Manutenção" as a trigger or checking lastMaintenance)
-    const assetsStr = localStorage.getItem("churchAssets");
-    if (assetsStr) {
-      const assets = JSON.parse(assetsStr);
-      const maintenanceCount = assets.filter((a: any) => a.status === 'Manutenção').length;
-      if (maintenanceCount > 0) {
-        notifs.push({
-          id: 'assets',
-          title: 'Patrimônio em Manutenção',
-          desc: `Existem ${maintenanceCount} ativo(s) registrados em estado de manutenção.`,
-          link: '/patrimonio'
-        });
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('app:save-record'));
+        return;
       }
-    }
-
-    // Check birthdays and pending tithes
-    const membersStr = localStorage.getItem("churchMembers");
-    const txStr = localStorage.getItem("churchTransactions");
-    
-    if (membersStr) {
-      const members = JSON.parse(membersStr);
-      
-      // Birthdays this month
-      const currentMonth = new Date().getMonth() + 1; // 1-12
-      const currentMonthStr = currentMonth.toString().padStart(2, '0');
-      
-      const birthdays = members.filter((m: any) => {
-        if (!m.dataNascimento) return false;
-        let month = "";
-        if (m.dataNascimento.includes('/')) {
-            const parts = m.dataNascimento.split('/');
-            if (parts.length >= 2) month = parts[1];
-        } else if (m.dataNascimento.includes('-')) {
-            const parts = m.dataNascimento.split('-');
-            if (parts.length >= 2) month = parts[1];
-        }
-        return month === currentMonthStr;
-      });
-
-      if (birthdays.length > 0) {
-        notifs.push({
-          id: 'birthdays',
-          title: 'Aniversariantes do Mês',
-          desc: `Existem ${birthdays.length} aniversariante(s) neste mês.`,
-          link: '/secretaria'
-        });
-      }
-
-      // Pending Tithes/Offerings
-      if (txStr) {
-        const transactions = JSON.parse(txStr);
-        // Find active members
-        const activeMembers = members.filter((m: any) => m.status === 'Ativo');
-        
-        // Get this month's string in YYYY-MM format
-        const now = new Date();
-        const yearMonth = `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, '0')}`;
-        
-        const thisMonthTxs = transactions.filter((t: any) => {
-            return t.date && t.date.startsWith(yearMonth) && t.type === 'entrada' && (t.category.toLowerCase().includes('dízimo') || t.category.toLowerCase().includes('oferta'));
-        });
-
-        // Members who haven't contributed
-        const contributedMemberIds = new Set(thisMonthTxs.map((t: any) => t.memberId?.toString()).filter(Boolean));
-        const pendingCount = activeMembers.filter((m: any) => !contributedMemberIds.has(m.id.toString())).length;
-        
-        if (pendingCount > 0) {
-           notifs.push({
-             id: 'pending-tithes',
-             title: 'Contribuições Pendentes',
-             desc: `${pendingCount} membro(s) ativo(s) não registraram dízimos ou ofertas este mês.`,
-             link: '/financeiro'
-           });
-        }
-      }
-    }
-
-    setNotifications(notifs);
-  }
-
-  useEffect(() => {
-    checkNotifications();
-    // Re-check periodically or on storage change
-    const interval = setInterval(checkNotifications, 10000);
-    window.addEventListener('storage', checkNotifications);
-    window.addEventListener('churchAuditLogsUpdated', checkNotifications); // custom event just to trigger update
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener('storage', checkNotifications);
-      window.removeEventListener('churchAuditLogsUpdated', checkNotifications);
-    };
-  }, []);
-
-  // Global Keyboard Shortcuts
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey) {
         switch (e.key.toLowerCase()) {
           case 'd':
@@ -712,32 +595,70 @@ export function Layout() {
         <div className="fixed inset-0 z-50 flex md:hidden">
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity" onClick={() => setMobileMenuOpen(false)}></div>
           <div className="relative z-50 flex w-72 max-w-[85vw] bg-card shadow-2xl">
-             <Sidebar />
+             <Sidebar onNavigate={() => setMobileMenuOpen(false)} />
           </div>
         </div>
       )}
 
-      {!hideSidebar && <div className="print:hidden hidden md:block"><Sidebar /></div>}
+      {!hideSidebar && (
+        <aside data-sidebar-root="true" className="print:hidden hidden md:block shrink-0 relative z-30 pointer-events-auto">
+          <Sidebar />
+        </aside>
+      )}
       <div className="flex-1 flex flex-col min-w-0 print:w-full print:m-0 print:p-0">
-        {/* Banner Indicativo de Período de Testes / Demonstração */}
-        {isTrial && trialDaysRemaining !== null && trialDaysRemaining > 0 && !isTrialExpired && (
-          <div className="bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 text-white text-xs px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs shrink-0 print:hidden border-b border-emerald-800/40">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="font-bold flex items-center gap-1 shrink-0 bg-black/20 px-2 py-0.5 rounded text-[11px] tracking-wide uppercase">
-                ✨ Demonstração Ativa
+        {/* Banner Indicativo de Período de Testes / Demonstração (Sandbox Isolado) */}
+        {isTrial && !isTrialExpired && (
+          <div className="bg-gradient-to-r from-emerald-700 via-teal-700 to-emerald-800 text-white text-xs px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs shrink-0 print:hidden border-b border-emerald-900/50">
+            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+              <span className="font-bold flex items-center gap-1 shrink-0 bg-black/25 px-2 py-0.5 rounded text-[11px] tracking-wide uppercase">
+                ✨ {isDemoSession() ? "Modo Demonstração • Banco Vazio Isolado" : "Demonstração Ativa"}
               </span>
-              <span className="truncate">
-                Olá, <strong>{user?.name}</strong>! Restam <strong>{trialDaysRemaining} dia{trialDaysRemaining > 1 ? 's' : ''}</strong> de avaliação gratuita.
+              <span className="truncate text-emerald-50">
+                Olá, <strong>{user?.name}</strong>!
+                {trialDaysRemaining !== null && trialDaysRemaining > 0 && (
+                  <> Restam <strong>{trialDaysRemaining} dia{trialDaysRemaining > 1 ? 's' : ''}</strong>.</>
+                )}
+                {isDemoSession() && (
+                  <span className="hidden md:inline text-emerald-100/90"> Seus testes ficam salvos apenas neste navegador sem acessar dados reais.</span>
+                )}
               </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap">
+              {isDemoSession() && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      seedDemoSampleData();
+                      toast.success("Dados fictícios de exemplo carregados apenas nesta demonstração!");
+                    }}
+                    className="bg-amber-400/95 hover:bg-amber-300 text-slate-950 px-2.5 py-1 rounded-md font-bold text-[11px] transition-colors flex items-center gap-1 shadow-xs cursor-pointer"
+                    title="Preencher membros, caixa e agenda com exemplos fictícios neste navegador"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    Carregar Dados Fictícios
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetDemoSandboxData();
+                      toast.info("Demonstração zerada! Todos os cadastros deste navegador foram limpos.");
+                    }}
+                    className="bg-white/15 hover:bg-white/25 text-white border border-white/25 px-2.5 py-1 rounded-md font-bold text-[11px] transition-colors flex items-center gap-1 cursor-pointer"
+                    title="Apagar todos os dados de teste e voltar ao banco vazio"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Zerar Demonstração
+                  </button>
+                </>
+              )}
               <a
                 href={`https://wa.me/5518991099608?text=${encodeURIComponent(`Olá Carlito! Estou testando o Gestão Eclesiástica (${user?.name} - ${user?.church || 'Igreja'}) e gostaria de tirar dúvidas ou saber sobre a licença oficial.`)}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="bg-white text-emerald-800 hover:bg-emerald-50 px-2.5 py-1 rounded-md font-bold text-[11px] transition-colors flex items-center gap-1 shadow-xs"
+                className="bg-white text-emerald-900 hover:bg-emerald-50 px-2.5 py-1 rounded-md font-bold text-[11px] transition-colors flex items-center gap-1 shadow-xs"
               >
-                Falar com Carlito Rodrigues (18) 99109-9608
+                Falar com Carlito (18) 99109-9608
               </a>
             </div>
           </div>
@@ -783,11 +704,13 @@ export function Layout() {
             </Button>
           </div>
 
-          {/* Right: Quick Actions */}
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* Right: Branch Selector & Quick Actions */}
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
+            {!isNovoUsuario && <ChurchBranchSelector />}
+
             <AiCreditsBadge />
 
-            <Button variant="ghost" size="icon" onClick={() => setIsHighContrast(!isHighContrast)} title="Alto Contraste">
+            <Button variant="ghost" size="icon" onClick={() => setIsHighContrast(!isHighContrast)} title="Alto Contraste" className="hidden sm:inline-flex">
               <Eye className={`h-5 w-5 ${isHighContrast ? 'text-primary' : 'text-muted-foreground'}`} />
             </Button>
             <GlobalShortcuts />
@@ -796,7 +719,7 @@ export function Layout() {
               {isFullscreen ? <Minimize className="h-5 w-5 text-muted-foreground" /> : <Maximize className="h-5 w-5 text-muted-foreground" />}
             </Button>
             
-            <Popover>
+            <Popover open={isNotifOpen} onOpenChange={setIsNotifOpen}>
             <PopoverTrigger asChild>
               <Button variant="ghost" size="icon" className="relative" title="Notificações">
                 <Bell className="h-5 w-5 text-muted-foreground" />

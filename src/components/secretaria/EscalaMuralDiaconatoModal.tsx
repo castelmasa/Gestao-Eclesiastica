@@ -48,6 +48,7 @@ import {
   Image as ImageIcon
 } from "lucide-react";
 import { toast } from "sonner";
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 import { db } from "@/lib/firebase";
 import {
   collection,
@@ -58,7 +59,7 @@ import {
   doc,
   setDoc,
   serverTimestamp
-} from "firebase/firestore";
+} from "@/lib/sandboxFirestore";
 import { printDocument, downloadElementAsPdf, downloadElementAsImage } from "@/lib/printUtils";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
 import { CrachaVoluntariosModal } from "@/components/secretaria/CrachaVoluntariosModal";
@@ -256,14 +257,28 @@ export function EscalaMuralDiaconatoModal({
   const [newCustomCargo, setNewCustomCargo] = useState("");
   const [isAddingCustomCargo, setIsAddingCustomCargo] = useState(false);
 
+  const resolvedLeadership = useMemo(() => getChurchLeadershipConfig(activeBranchId), [activeBranchId, isOpen]);
+  const paramPastorName = resolvedLeadership.pastor.name || churchData?.pastorTitular || churchData?.pastor || "";
+  const paramPastorSig = resolvedLeadership.pastor.signatureUrl || churchData?.pastorSignatureUrl || undefined;
+
   const [responsibleRole, setResponsibleRole] = useState("DIRETOR(A) DO DIACONATO");
   const [responsibleName, setResponsibleName] = useState(() => {
-    return churchData?.pastorTitular || churchData?.pastor || "Pr. Carlito Carvalho Rodrigues";
+    return paramPastorName || "Pastor Presidente / Titular";
   });
   const [isTypingCustomResponsible, setIsTypingCustomResponsible] = useState(false);
   const [responsibleSignatureUrl, setResponsibleSignatureUrl] = useState<string | undefined>(() => {
-    return churchData?.pastorSignatureUrl || undefined;
+    return paramPastorSig;
   });
+
+  useEffect(() => {
+    const syncLeadership = () => {
+      const fresh = getChurchLeadershipConfig(activeBranchId);
+      if (fresh.pastor.name) setResponsibleName(fresh.pastor.name);
+      if (fresh.pastor.signatureUrl) setResponsibleSignatureUrl(fresh.pastor.signatureUrl);
+    };
+    window.addEventListener("churchConfigUpdated", syncLeadership);
+    return () => window.removeEventListener("churchConfigUpdated", syncLeadership);
+  }, [activeBranchId]);
 
   // Logo for Mural
   const churchLogo = getRegisteredChurchLogo(activeBranchId) || churchData?.logoDataUrl || null;
@@ -385,9 +400,9 @@ export function EscalaMuralDiaconatoModal({
     setWarningNotice(scale.warningNotice !== undefined ? scale.warningNotice : DEFAULT_WARNING);
     setBiblicalVerse(scale.biblicalVerse || DEFAULT_BIBLICAL_VERSE);
     setResponsibleRole(scale.responsibleRole || "DIRETOR(A) DO DIACONATO");
-    setResponsibleName(scale.responsibleName || churchData?.pastorTitular || "Pr. Carlito Carvalho Rodrigues");
-    if (scale.responsibleSignatureUrl) {
-      setResponsibleSignatureUrl(scale.responsibleSignatureUrl);
+    setResponsibleName(scale.responsibleName || paramPastorName || "Pastor Presidente / Titular");
+    if (scale.responsibleSignatureUrl || paramPastorSig) {
+      setResponsibleSignatureUrl(scale.responsibleSignatureUrl || paramPastorSig);
     }
   };
 
@@ -1890,14 +1905,11 @@ export function EscalaMuralDiaconatoModal({
                         <SelectValue placeholder="Selecione o diácono ou responsável..." />
                       </SelectTrigger>
                       <SelectContent className="max-h-64">
-                        {churchData?.pastorTitular && (
-                          <SelectItem value={churchData.pastorTitular} className="text-xs font-bold text-primary">
-                            ⭐ {churchData.pastorTitular} (Pastor Titular)
+                        {paramPastorName && (
+                          <SelectItem value={paramPastorName} className="text-xs font-bold text-primary">
+                            ⭐ {paramPastorName} (Pastor Titular - Parâmetros)
                           </SelectItem>
                         )}
-                        <SelectItem value="Pr. Carlito Carvalho Rodrigues" className="text-xs font-bold">
-                          ⭐ Pr. Carlito Carvalho Rodrigues (Pastor)
-                        </SelectItem>
                         {volunteers.map((vol) => (
                           <SelectItem key={vol.id} value={vol.name} className="text-xs">
                             👤 {vol.name} {vol.role ? `(${vol.role})` : ''}

@@ -4,13 +4,16 @@ import { motion } from "motion/react";
 import React, { useState, useMemo, useEffect, useRef } from "react"
 import { printDocument } from "@/lib/printUtils"
 import { PrintDebugger } from "@/components/PrintDebugger"
-import { getRegisteredChurchLogo, drawChurchLogoInPdf, drawSafeChurchReportHeader, drawFinancialReportSignatures } from "@/lib/churchLogoHelper"
+import { getRegisteredChurchLogo, drawChurchLogoInPdf, drawSafeChurchReportHeader, drawFinancialReportSignatures, isFallbackDefaultLogo } from "@/lib/churchLogoHelper"
+import { getResolvedReportChurchConfig } from "@/lib/churchConfigHelper"
+import { mergeChurchConfigs, sanitizeChurchConfigObj } from "@/lib/churchConfigSync"
+import { MonthYearPicker } from "@/components/common/MonthYearPicker"
 
 import { useLocation } from "react-router-dom"
 import { useBranch } from "@/contexts/BranchContext"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { PageHeader } from "@/components/layout/PageHeader"
+import { MetricCard } from "@/components/common/MetricCard"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -21,7 +24,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
-import { Plus, Search, Download, Eye, FilterX, Check, ChevronsUpDown, FileText, X, Settings, Trash2, Printer, Activity, Info, RefreshCw, Paperclip, ExternalLink, Leaf, CloudUpload, Building2, Calendar, AlertTriangle, BarChart2, FileSpreadsheet, Sparkles, Camera, Loader2, Lock, Unlock, ShieldCheck, ShieldAlert, FolderArchive, Tag, Calculator, QrCode } from "lucide-react"
+import { Plus, Search, Download, Eye, FilterX, Check, ChevronsUpDown, FileText, X, Settings, Trash2, Printer, Activity, Info, RefreshCw, Paperclip, ExternalLink, Leaf, CloudUpload, Building2, Calendar, AlertTriangle, BarChart2, FileSpreadsheet, Sparkles, Camera, Loader2, Lock, Unlock, ShieldCheck, ShieldAlert, FolderArchive, Tag, Calculator, QrCode, ChevronDown, ArrowUpCircle, ArrowDownCircle, Wallet, History, Wrench } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { toast } from "sonner"
 import { validateForm } from "@/lib/validation"
@@ -48,7 +51,7 @@ import { AiCreditsBadge } from "@/components/common/AiCreditsBadge"
 import { db } from "@/lib/firebase"
 import { TablePagination } from "@/components/ui/table-pagination"
 import { logCriticalError } from "@/lib/errorLogger"
-import { collection, getDocs, doc, setDoc, query, where, orderBy, addDoc, serverTimestamp, onSnapshot, limit, updateDoc, deleteDoc } from "firebase/firestore"
+import { collection, getDocs, doc, setDoc, query, where, orderBy, addDoc, serverTimestamp, onSnapshot, limit, updateDoc, deleteDoc } from "@/lib/sandboxFirestore"
 import jsPDF from "jspdf"
 import autoTable from "jspdf-autotable"
 import { ResponsiveContainer, BarChart, CartesianGrid, XAxis, YAxis, Tooltip, Legend, Bar, LineChart, Line, Tooltip as RechartsTooltip } from "recharts"
@@ -182,68 +185,12 @@ export function Financeiro() {
   const [reportSortOrder, setReportSortOrder] = useState<"nome-asc" | "nome-desc" | "data-asc" | "data-desc" | "valor-desc" | "valor-asc">("data-asc");
   
   const [churchData, setChurchData] = useState<any>(() => {
-    const key = activeBranch && activeBranch !== 'all' && activeBranch !== 'sede' 
-      ? `churchConfig_${activeBranch}` 
-      : 'churchConfig';
-    const specific = localStorage.getItem(key);
-    const globalSaved = localStorage.getItem('churchConfig');
-    if (specific) {
-      try { return JSON.parse(specific); } catch (e) {}
-    }
-    if (globalSaved) {
-      try { return JSON.parse(globalSaved); } catch (e) {}
-    }
-    return { 
-      nome: "Igreja Evangélica Pentecostal O Brasil para Cristo", 
-      endereco: "Rua Bartolomeu Bueno, Nº 629", 
-      cidade: "Valparaiso - SP", 
-      cnpj: "51.105.484/0001-74", 
-      phone: "(18) 0000-0000", 
-      pastorTitular: "Pr. Samuel de Oliveira",
-      tesoureiro1: "Carlos Roberto",
-      logoDataUrl: "" 
-    };
+    return getResolvedReportChurchConfig(activeBranch, branches);
   });
 
   useEffect(() => {
     const loadConfig = () => {
-      const key = activeBranch && activeBranch !== 'all' && activeBranch !== 'sede' 
-        ? `churchConfig_${activeBranch}` 
-        : 'churchConfig';
-      const specific = localStorage.getItem(key);
-      const globalSaved = localStorage.getItem('churchConfig');
-      const branchObj = branches.find(b => b.id === activeBranch);
-      
-      let base: any = {
-        nome: "Igreja Evangélica Pentecostal O Brasil para Cristo",
-        endereco: "Rua Bartolomeu Bueno, Nº 629",
-        cidade: "Valparaiso - SP",
-        cnpj: "51.105.484/0001-74",
-        pastorTitular: "Pr. Samuel de Oliveira",
-        tesoureiro1: "Carlos Roberto"
-      };
-
-      if (globalSaved) {
-        try { base = { ...base, ...JSON.parse(globalSaved) }; } catch (e) {}
-      }
-      if (specific) {
-        try { 
-          setChurchData({ ...base, ...JSON.parse(specific) }); 
-          return;
-        } catch (e) {}
-      }
-      if (branchObj && branchObj.type !== 'sede') {
-        setChurchData({
-          ...base,
-          nome: branchObj.name ? `${base.nome} - ${branchObj.name}` : base.nome,
-          cnpj: branchObj.cnpj || base.cnpj,
-          endereco: branchObj.address || base.endereco,
-          cidade: branchObj.cidade || base.cidade,
-          pastorTitular: branchObj.pastor || base.pastorTitular
-        });
-      } else {
-        setChurchData(base);
-      }
+      setChurchData(getResolvedReportChurchConfig(activeBranch, branches));
     };
 
     loadConfig();
@@ -267,9 +214,6 @@ export function Financeiro() {
 
   const opDateInputRef = useRef<HTMLInputElement>(null);
   const dueDateInputRef = useRef<HTMLInputElement>(null);
-  const startMonthInputRef = useRef<HTMLInputElement>(null);
-  const endMonthInputRef = useRef<HTMLInputElement>(null);
-  const tableMonthInputRef = useRef<HTMLInputElement>(null);
 
   // Estados e referências para IA de Preenchimento Rápido no Financeiro (sem lentidão)
   const [isScanningReceipt, setIsScanningReceipt] = useState(false);
@@ -522,10 +466,10 @@ export function Financeiro() {
 
     // Fornecedores
     unsubs.push(onSnapshot(collection(db, 'fornecedores'), (snap) => {
-      const data = [];
-      snap.forEach(doc => {
-        const docData = doc.data();
-        data.push(docData);
+      const data: any[] = [];
+      snap.forEach(docSnap => {
+        const docData = docSnap.data();
+        data.push({ id: docSnap.id, ...docData });
         if (docData.name) {
           setAvailableSuppliers(prev => Array.from(new Set([...prev, docData.name])));
         }
@@ -593,15 +537,15 @@ export function Financeiro() {
     setIsImportModalOpen(false);
   };
 
-  const handleExport = () => exportToCSV(filteredTransactions, "financeiro.csv");
-  const handleExportXLSX = () => exportToXLSX(filteredTransactions, "financeiro.xlsx");
+  const handleExport = () => exportToCSV(sortReportTransactions(filteredTransactions), "financeiro.csv");
+  const handleExportXLSX = () => exportToXLSX(sortReportTransactions(filteredTransactions), "financeiro.xlsx");
 
   const generateFilteredListPDF = () => {
     try {
       const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
       const branchLabel = activeBranchName;
       
-      drawStandardLetterHeader(
+      const headerRes = drawStandardLetterHeader(
         doc,
         `RELATÓRIO FINANCEIRO - MOVIMENTAÇÕES`,
         `Congregação: ${branchLabel} | Emitido em: ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR')}`
@@ -610,7 +554,8 @@ export function Financeiro() {
       let totEntradas = 0;
       let totSaidas = 0;
 
-      const bodyData = filteredTransactions.map(t => {
+      const sortedFiltered = sortReportTransactions(filteredTransactions);
+      const bodyData = sortedFiltered.map(t => {
         const isEntrada = t.type === 'entrada';
         if (isEntrada) totEntradas += t.amount;
         else totSaidas += t.amount;
@@ -620,20 +565,24 @@ export function Financeiro() {
         return [
           dataFormatada,
           t.documentNumber || "-",
-          t.supplier ? `${t.description} (${t.supplier})` : (t.description || "-"),
+          isEntrada
+            ? (t.supplier ? `${t.description} (${t.supplier})` : (t.description || "-"))
+            : getSaidaDescription(t),
           isEntrada ? 'Entrada' : 'Saída',
           valorFormatado
         ];
       });
 
-      const tableStartY = (churchData?.logoDataUrl || getRegisteredChurchLogo(activeBranch)) ? 46 : 40;
+      const tableStartY = headerRes.nextY;
       autoTable(doc, {
         startY: tableStartY,
+        margin: { top: 20, left: 14, right: 14, bottom: 22 },
+        rowPageBreak: 'avoid',
         head: [['Data', 'Nº Doc', 'Descrição / Origem', 'Tipo', 'Valor (R$)']],
         body: bodyData,
         theme: 'striped',
         headStyles: { fillColor: [40, 40, 40], textColor: [255, 255, 255] },
-        styles: { fontSize: 8.5 },
+        styles: { fontSize: 8.5, cellPadding: 2 },
         columnStyles: {
           0: { cellWidth: 26 },
           1: { cellWidth: 26 },
@@ -652,7 +601,12 @@ export function Financeiro() {
       });
 
       const categoryRows = Object.entries(catMap)
-        .sort((a, b) => b[1].total - a[1].total)
+        .sort((a, b) => {
+          if (reportSortOrder === "nome-asc") return a[0].localeCompare(b[0], 'pt-BR', { sensitivity: 'base' });
+          if (reportSortOrder === "nome-desc") return b[0].localeCompare(a[0], 'pt-BR', { sensitivity: 'base' });
+          if (reportSortOrder === "valor-asc") return a[1].total - b[1].total;
+          return b[1].total - a[1].total;
+        })
         .map(([catName, data]) => [
           catName,
           data.type === 'entrada' ? 'Entrada' : 'Saída',
@@ -660,7 +614,12 @@ export function Financeiro() {
           `R$ ${data.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
         ]);
 
-      const afterTableY = (doc as any).lastAutoTable?.finalY || 140;
+      let afterTableY = (doc as any).lastAutoTable?.finalY || 140;
+      if (afterTableY + 34 > 274) {
+        doc.addPage();
+        afterTableY = 14;
+      }
+
       doc.setFontSize(9);
       doc.setFont("helvetica", "bold");
       doc.setTextColor(30, 41, 59);
@@ -668,6 +627,8 @@ export function Financeiro() {
 
       autoTable(doc, {
         startY: afterTableY + 9,
+        margin: { top: 20, left: 14, right: 14, bottom: 22 },
+        rowPageBreak: 'avoid',
         head: [['Categoria', 'Tipo', 'Qtd Lançamentos', 'Subtotal (R$)']],
         body: categoryRows,
         theme: 'grid',
@@ -681,11 +642,17 @@ export function Financeiro() {
         }
       });
 
-      const finalY = (doc as any).lastAutoTable?.finalY || 180;
+      let finalY = (doc as any).lastAutoTable?.finalY || 180;
+      if (finalY + 26 > 274) {
+        doc.addPage();
+        finalY = 14;
+      }
       const saldo = totEntradas - totSaidas;
 
       autoTable(doc, {
         startY: finalY + 6,
+        margin: { top: 20, left: 14, right: 14, bottom: 22 },
+        rowPageBreak: 'avoid',
         head: [['Total Entradas', 'Total Saídas', 'Saldo do Período']],
         body: [[
           `+ R$ ${totEntradas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
@@ -700,7 +667,7 @@ export function Financeiro() {
       const summaryEndY = (doc as any).lastAutoTable?.finalY || 190;
       const targetBranchId = activeBranch !== 'all' ? activeBranch : 'sede';
       const freshChurchConfig = getResolvedBranchChurchConfig(targetBranchId);
-      drawFinancialReportSignatures(doc, freshChurchConfig, summaryEndY + 8);
+      drawFinancialReportSignatures(doc, freshChurchConfig, summaryEndY + 8, { branchId: targetBranchId });
       drawStandardLetterFooter(doc, new Date().toLocaleDateString('pt-BR'));
 
       doc.save(`extrato-financeiro-${activeBranchName.toLowerCase().replace(/\s+/g, '-')}.pdf`);
@@ -778,30 +745,10 @@ export function Financeiro() {
 
   // Recupera com precisão os parâmetros e assinaturas específicos da igreja/congregação selecionada
   const getResolvedBranchChurchConfig = (branchId?: string) => {
-    let resolved = { ...churchData };
-    try {
-      const globalRaw = localStorage.getItem("churchConfig");
-      if (globalRaw) resolved = { ...resolved, ...JSON.parse(globalRaw) };
-
-      const bId = branchId && branchId !== "all" ? branchId : (activeBranch !== "all" ? activeBranch : null);
-      if (bId && bId !== "sede") {
-        const branchKey = `churchConfig_${bId}`;
-        const branchRaw = localStorage.getItem(branchKey);
-        if (branchRaw) {
-          resolved = { ...resolved, ...JSON.parse(branchRaw) };
-        }
-
-        const branchObj = branches.find(b => b.id === bId);
-        if (branchObj) {
-          if (branchObj.pastor && !resolved.pastorTitular) resolved.pastorTitular = branchObj.pastor;
-          if (branchObj.name) resolved.nomeCongregacao = branchObj.name;
-          if (branchObj.address && !resolved.endereco) resolved.endereco = branchObj.address;
-          if (branchObj.cnpj && !resolved.cnpj) resolved.cnpj = branchObj.cnpj;
-        }
-      }
-    } catch (e) {
-      console.warn("Erro ao carregar parâmetros da congregação:", e);
-    }
+    const bId = branchId && branchId !== "all" ? branchId : (activeBranch !== "all" ? activeBranch : "sede");
+    const resolved = sanitizeChurchConfigObj(getResolvedReportChurchConfig(bId, branches));
+    const branchObj = branches.find(b => b.id === bId);
+    if (branchObj?.name) resolved.nomeCongregacao = branchObj.name;
     return resolved;
   };
 
@@ -848,16 +795,23 @@ export function Financeiro() {
   };
 
   const sortReportTransactions = (items: any[]) => {
+    const getSortLabel = (item: any) => {
+      if (item.type === "saida") {
+        return getSaidaDescription(item);
+      }
+      return members.find((m: any) => m.id === item.memberId)?.name || item.description || "";
+    };
+
     return [...items].sort((a, b) => {
-      const memberA = members.find((m: any) => m.id === a.memberId)?.name || a.description || "";
-      const memberB = members.find((m: any) => m.id === b.memberId)?.name || b.description || "";
+      const labelA = getSortLabel(a);
+      const labelB = getSortLabel(b);
       
       if (reportSortOrder === "nome-asc") {
-        const cmp = memberA.localeCompare(memberB, 'pt-BR', { sensitivity: 'base' });
+        const cmp = labelA.localeCompare(labelB, 'pt-BR', { sensitivity: 'base' });
         return cmp !== 0 ? cmp : (a.date || "").localeCompare(b.date || "");
       }
       if (reportSortOrder === "nome-desc") {
-        const cmp = memberB.localeCompare(memberA, 'pt-BR', { sensitivity: 'base' });
+        const cmp = labelB.localeCompare(labelA, 'pt-BR', { sensitivity: 'base' });
         return cmp !== 0 ? cmp : (b.date || "").localeCompare(a.date || "");
       }
       if (reportSortOrder === "valor-desc") {
@@ -873,6 +827,37 @@ export function Financeiro() {
     });
   };
 
+  const getSaidaDescription = (t: Transaction) => {
+    const rawDesc = (t.description || "").trim();
+    const rawHist = (t.historico || "").trim();
+    const rawSup = (t.supplier || "").trim();
+    const rawCat = (t.category || "").trim();
+
+    const normalizedDesc = rawDesc.toLowerCase();
+    const matchesSupplierField = Boolean(rawSup && normalizedDesc === rawSup.toLowerCase());
+    const matchesRegisteredSupplier =
+      fornecedores.some(
+        (f: any) => f.name && f.name.trim().toLowerCase() === normalizedDesc
+      ) ||
+      availableSuppliers.some(
+        (s: string) => s && s.trim().toLowerCase() === normalizedDesc
+      );
+    const matchesMemberName = members.some(
+      (m: any) => m.name && m.name.trim().toLowerCase() === normalizedDesc
+    );
+
+    if (!rawDesc || matchesSupplierField || matchesRegisteredSupplier || matchesMemberName) {
+      if (rawHist && rawHist.toLowerCase() !== normalizedDesc && rawHist.toLowerCase() !== rawSup.toLowerCase()) {
+        return rawHist;
+      }
+      if (rawCat) {
+        return rawCat;
+      }
+    }
+
+    return rawDesc || rawHist || rawCat || "-";
+  };
+
   const generatePDF = (reportType: "Entradas" | "Saídas" | "Dizimistas" | "Ausentes") => {
     try {
       const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
@@ -882,7 +867,7 @@ export function Financeiro() {
       const { startDate, endDate, monthLabel } = getReportMonthRange();
       const closingDateStr = getClosingDateFormatted();
 
-      drawStandardLetterHeader(
+      const headerRes = drawStandardLetterHeader(
         doc,
         `RELATÓRIO OFICIAL DE ${reportType.toUpperCase()}`,
         `Mês de Apuração: ${monthLabel} | Emitido em: ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`,
@@ -897,7 +882,7 @@ export function Financeiro() {
 
       list = sortReportTransactions(list);
 
-      const tableStartY = (churchData?.logoDataUrl || getRegisteredChurchLogo(activeBranch)) ? 48 : 42;
+      const tableStartY = headerRes.nextY;
 
       if (reportType === "Entradas") {
         list = list.filter(t => t.type === 'entrada');
@@ -929,6 +914,9 @@ export function Financeiro() {
         });
         autoTable(doc, {
           startY: tableStartY,
+          margin: { top: 20, left: 14, right: 14, bottom: 22 },
+          rowPageBreak: 'avoid',
+          showFoot: 'lastPage',
           head: [['Data', 'Nº Doc', 'Descrição da Entrada', 'Valor (R$)']],
           body: rows,
           foot: [
@@ -953,7 +941,7 @@ export function Financeiro() {
             lineWidth: { top: 0.6, bottom: 0.6 },
             lineColor: [50, 50, 50]
           },
-          styles: { fontSize: 8.5, cellPadding: 2.5 },
+          styles: { fontSize: 8.5, cellPadding: 2 },
           columnStyles: {
             0: { cellWidth: 28 },
             1: { cellWidth: 28 },
@@ -970,19 +958,22 @@ export function Financeiro() {
       } else if (reportType === "Saídas") {
         list = list.filter(t => t.type === 'saida');
         let total = 0;
-        // Colunas Categoria e Status removidas conforme Anexo 4
+        // Colunas Categoria e Status removidas conforme Anexo 4; exibir apenas a descrição da saída sem fornecedor
         const rows = list.map(t => {
           total += t.amount;
           return [
             t.date ? new Date(t.date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : '-',
             t.documentNumber && t.documentNumber !== '-' ? t.documentNumber : 'S/N',
-            t.supplier ? `${t.supplier} - ${t.description || ''}` : (t.description || '-'),
+            getSaidaDescription(t),
             `R$ ${t.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
           ];
         });
         autoTable(doc, {
           startY: tableStartY,
-          head: [['Data', 'Nº Doc', 'Fornecedor / Descrição', 'Valor (R$)']],
+          margin: { top: 20, left: 14, right: 14, bottom: 22 },
+          rowPageBreak: 'avoid',
+          showFoot: 'lastPage',
+          head: [['Data', 'Nº Doc', 'Descrição da Saída', 'Valor (R$)']],
           body: rows,
           foot: [
             [
@@ -1006,7 +997,7 @@ export function Financeiro() {
             lineWidth: { top: 0.6, bottom: 0.6 },
             lineColor: [50, 50, 50]
           },
-          styles: { fontSize: 8.5, cellPadding: 2.5 },
+          styles: { fontSize: 8.5, cellPadding: 2 },
           columnStyles: {
             0: { cellWidth: 28 },
             1: { cellWidth: 28 },
@@ -1035,6 +1026,9 @@ export function Financeiro() {
         });
         autoTable(doc, {
           startY: tableStartY,
+          margin: { top: 20, left: 14, right: 14, bottom: 22 },
+          rowPageBreak: 'avoid',
+          showFoot: 'lastPage',
           head: [['Data', 'Membro / Contribuinte', 'Valor (R$)']],
           body: rows,
           foot: [
@@ -1059,7 +1053,7 @@ export function Financeiro() {
             lineWidth: { top: 0.6, bottom: 0.6 },
             lineColor: [50, 50, 50]
           },
-          styles: { fontSize: 8.5, cellPadding: 2.5 },
+          styles: { fontSize: 8.5, cellPadding: 2 },
           columnStyles: {
             0: { cellWidth: 30 },
             1: { cellWidth: 112 },
@@ -1101,6 +1095,9 @@ export function Financeiro() {
 
         autoTable(doc, {
           startY: tableStartY,
+          margin: { top: 20, left: 14, right: 14, bottom: 22 },
+          rowPageBreak: 'avoid',
+          showFoot: 'lastPage',
           head: [['Nome do Membro', 'Contato / Telefone', 'Cargo Eclesiástico', 'Status']],
           body: rows,
           foot: [
@@ -1121,7 +1118,7 @@ export function Financeiro() {
             lineWidth: { top: 0.6, bottom: 0.6 },
             lineColor: [50, 50, 50]
           },
-          styles: { fontSize: 8.5, cellPadding: 2.5 }
+          styles: { fontSize: 8.5, cellPadding: 2 }
         });
         const finalY = (doc as any).lastAutoTable?.finalY || 100;
         doc.setDrawColor(50, 50, 50);
@@ -1135,23 +1132,12 @@ export function Financeiro() {
       const freshChurchConfig = getResolvedBranchChurchConfig(targetBranchId);
       const cidadeIgreja = freshChurchConfig?.cidade || "Valparaíso - SP";
 
-      let signaturesStartY = lastReportTableY + 8;
-
-      // Legenda oficial com apenas UMA data de fechamento por extenso antes das assinaturas
-      if (reportType === "Saídas" || reportType === "Entradas") {
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(9);
-        doc.setTextColor(50, 50, 50);
-
-        // Apenas UMA data do fechamento referente ao mês
-        doc.text(`Data do Fechamento: ${closingDateStr}`, 14, lastReportTableY + 7);
-
-        signaturesStartY = lastReportTableY + 14;
-      }
-
-      drawFinancialReportSignatures(doc, freshChurchConfig, signaturesStartY, {
+      // Mantém Data do Fechamento + Declaração + Assinaturas juntos no mesmo bloco atômico para não quebrar entre páginas
+      drawFinancialReportSignatures(doc, freshChurchConfig, lastReportTableY + 7, {
         closingDate: closingDateStr,
-        city: cidadeIgreja
+        showClosingDate: reportType === "Saídas" || reportType === "Entradas",
+        city: cidadeIgreja,
+        branchId: targetBranchId
       });
       drawStandardLetterFooter(doc, closingDateStr);
       doc.save(`relatorio-${reportType.toLowerCase()}-${branchLabel.toLowerCase().replace(/\s+/g, '-')}.pdf`);
@@ -1171,7 +1157,7 @@ export function Financeiro() {
       const { startDate, endDate, monthLabel, prevMonthName, nextMonthName, currentPeriodName } = getReportMonthRange();
       const closingDateStr = getClosingDateFormatted();
 
-      drawStandardLetterHeader(
+      const headerRes = drawStandardLetterHeader(
         doc,
         `BALANÇO & FECHAMENTO FINANCEIRO OFICIAL`,
         `Mês de Apuração: ${monthLabel} | Emitido em: ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`,
@@ -1203,10 +1189,12 @@ export function Financeiro() {
       // Saldo a transportar para o próximo mês
       const saldoTransportar = saldoAnterior + recTotal - despTotal;
 
-      const fechamentoStartY = (churchData?.logoDataUrl || getRegisteredChurchLogo(activeBranch)) ? 48 : 42;
+      const fechamentoStartY = headerRes.nextY;
 
       autoTable(doc, {
         startY: fechamentoStartY,
+        margin: { top: 20, left: 14, right: 14, bottom: 22 },
+        rowPageBreak: 'avoid',
         head: [['Resumo do Fechamento', 'Valor Consolidado (R$)']],
         body: [
           [`Saldo do mês anterior (${prevMonthName})`, `${saldoAnterior >= 0 ? '+' : ''} R$ ${saldoAnterior.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`],
@@ -1230,7 +1218,7 @@ export function Financeiro() {
       const freshChurchConfig = getResolvedBranchChurchConfig(targetBranchId);
 
       // Espaço para assinaturas dos responsáveis conforme os parâmetros do sistema
-      drawFinancialReportSignatures(doc, freshChurchConfig, currentY + 14);
+      drawFinancialReportSignatures(doc, freshChurchConfig, currentY + 14, { branchId: targetBranchId });
 
       // Rodapé oficial padronizado em A4
       drawStandardLetterFooter(doc, closingDateStr);
@@ -1736,66 +1724,149 @@ export function Financeiro() {
         </p>
         <p className="text-sm font-semibold mt-2">Gerado em: {new Date().toLocaleDateString('pt-BR')} às {new Date().toLocaleTimeString('pt-BR')}</p>
       </div>
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 print:hidden">
-
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-3xl font-bold tracking-tight text-foreground">Controle Financeiro</h2>
-            <Badge variant="outline" className="text-xs px-2.5 py-0.5 border-primary/30 bg-primary/5 text-primary flex items-center gap-1.5 font-medium">
-              <Building2 className="w-3.5 h-3.5" />
-              {activeBranchName}
-            </Badge>
-          </div>
-          <p className="text-muted-foreground mt-1">Gerencie entradas, saídas e relatórios.</p>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-border/70 print:hidden">
+        <div className="min-w-0 space-y-1">
+          <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground font-['Outfit',sans-serif]">
+            Controle Financeiro
+          </h2>
+          <p className="text-xs sm:text-sm text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="font-medium text-foreground/90">{activeBranchName}</span>
+            <span aria-hidden="true">·</span>
+            <span>Competência: <strong className="font-medium text-foreground">{summaryCurrentMonthName}</strong></span>
+            <span aria-hidden="true">·</span>
+            <span>Entradas, saídas e prestação de contas</span>
+          </p>
         </div>
-        <div className="flex gap-2 print:hidden flex-wrap">
-          <Button 
+
+        <div className="flex items-center gap-2 flex-wrap shrink-0 print:hidden">
+          <Button
             variant="outline"
             onClick={() => setIsLockManagerOpen(true)}
-            className={isCurrentMonthLocked 
-              ? "border-amber-400 bg-amber-500/15 text-amber-900 dark:text-amber-200 hover:bg-amber-500/25 font-bold shadow-xs" 
-              : "border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 font-semibold"}
+            className={isCurrentMonthLocked
+              ? "h-9 sm:h-10 px-3.5 rounded-xl border-amber-400/70 bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 font-semibold text-xs sm:text-sm whitespace-nowrap shrink-0"
+              : "h-9 sm:h-10 px-3.5 rounded-xl font-medium text-xs sm:text-sm whitespace-nowrap shrink-0"}
             title="Travar ou destravar o mês contábil para evitar alterações nos balanços"
           >
             {isCurrentMonthLocked ? (
               <>
-                <Lock className="mr-2 h-4 w-4 text-amber-600 dark:text-amber-400" />
-                <span>Mês Fechado & Travado</span>
+                <Lock className="mr-1.5 h-4 w-4 text-amber-600 dark:text-amber-400" />
+                <span>Mês Travado</span>
               </>
             ) : (
               <>
-                <ShieldCheck className="mr-2 h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                <span>Travar Mês ({summaryCurrentMonthName})</span>
+                <ShieldCheck className="mr-1.5 h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <span>Travar Mês</span>
               </>
             )}
           </Button>
 
-          <Button 
-            variant="outline"
-            onClick={() => setIsFolderCoverModalOpen(true)}
-            className="border-emerald-300 text-emerald-800 hover:bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-300 font-semibold"
-            title="Gerar capa oficial A4 e etiquetas de lombada para pastas e caixas de documentos físicos"
-          >
-            <FolderArchive className="mr-2 h-4 w-4 text-emerald-600" /> Capas & Etiquetas
-          </Button>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                variant="outline"
+                className="h-9 sm:h-10 px-3.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap shrink-0"
+              >
+                <FileText className="mr-1.5 h-4 w-4 text-primary" />
+                Relatórios
+                <ChevronDown className="ml-1.5 h-3.5 w-3.5 text-muted-foreground" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-64 p-1.5 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setIsBalanceteModalOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <FileSpreadsheet className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>Balancete para Assembleia</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsEcoPrintOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <Printer className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>Layout de Impressão (Oficial A4)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsReportModalOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <FileText className="h-4 w-4 text-primary shrink-0" />
+                <span>Relatórios PDF &amp; Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsFolderCoverModalOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <FolderArchive className="h-4 w-4 text-amber-600 shrink-0" />
+                <span>Capas &amp; Etiquetas de Pasta</span>
+              </button>
+            </PopoverContent>
+          </Popover>
 
-          <Button 
-            onClick={() => setIsEcoPrintOpen(true)}
-            className="bg-emerald-700 hover:bg-emerald-800 text-white font-semibold shadow-xs"
-          >
-            <Printer className="mr-2 h-4 w-4 text-emerald-300" /> Layout de Impressão (Oficial A4)
-          </Button>
-          <Button 
-            variant="outline" 
-            onClick={() => setIsBackupModalOpen(true)}
-            className="border-blue-200 text-blue-700 hover:bg-blue-50 dark:border-blue-900 dark:text-blue-300 font-medium"
-          >
-            <CloudUpload className="mr-2 h-4 w-4 text-blue-600" /> Exportar / Backup
-          </Button>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                variant="outline"
+                className="h-9 sm:h-10 px-3.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap shrink-0"
+              >
+                <Wrench className="mr-1.5 h-4 w-4 text-muted-foreground" />
+                Ferramentas
+                <ChevronDown className="ml-1.5 h-3.5 w-3.5 text-muted-foreground" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-64 p-1.5 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setIsReconciliationModalOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <FileSpreadsheet className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>Conciliação Bancária (OFX)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCarneModalOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <QrCode className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>Carnê / Envelope Pix</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCalculatorOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <Calculator className="h-4 w-4 text-indigo-600 shrink-0" />
+                <span>Calculadora Eclesiástica</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsBackupModalOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <CloudUpload className="h-4 w-4 text-blue-600 shrink-0" />
+                <span>Exportar / Backup</span>
+              </button>
+            </PopoverContent>
+          </Popover>
+
+          {canAddTransaction && (
+            <Button
+              onClick={handleOpenAddModal}
+              className="bg-primary hover:bg-primary/90 text-primary-foreground shadow-xs font-semibold text-xs sm:text-sm h-9 sm:h-10 px-4 rounded-xl whitespace-nowrap shrink-0"
+            >
+              <Plus className="mr-1.5 h-4 w-4" /> Nova Transação
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className="print:hidden">
           <Dialog open={isReportModalOpen} onOpenChange={setIsReportModalOpen}>
-            <DialogTrigger asChild>
-              <Button variant="outline"><FileText className="mr-2 h-4 w-4" /> Relatórios</Button>
-            </DialogTrigger>
             <DialogContent className="w-[95vw] sm:max-w-[680px] max-h-[88vh] overflow-y-auto p-5 sm:p-6 overflow-x-hidden rounded-2xl">
               <DialogHeader>
                 <DialogTitle className="text-lg sm:text-xl font-bold">Opções de Relatório</DialogTitle>
@@ -1810,34 +1881,14 @@ export function Financeiro() {
                       <Label htmlFor="reportStartMonth" className="text-xs font-semibold">Mês Inicial</Label>
                       <span className="text-[10px] text-muted-foreground truncate">{formatMonthDisplay(reportStartMonth)}</span>
                     </div>
-                    <div className="relative flex items-center">
-                      <Input 
-                        ref={startMonthInputRef}
-                        id="reportStartMonth" 
-                        type="month" 
-                        value={reportStartMonth} 
-                        onChange={e => setReportStartMonth(e.target.value)} 
-                        onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
-                        className="w-full pr-9 bg-background cursor-pointer font-medium text-xs h-9"
-                        title="Clique para abrir o calendário"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="absolute right-1 h-7 w-7 text-muted-foreground hover:text-foreground"
-                        onClick={() => {
-                          try {
-                            startMonthInputRef.current?.showPicker();
-                          } catch {
-                            startMonthInputRef.current?.focus();
-                          }
-                        }}
-                        title="Abrir calendário"
-                      >
-                        <Calendar className="h-4 w-4 text-primary" />
-                      </Button>
-                    </div>
+                    <MonthYearPicker
+                      id="reportStartMonth"
+                      value={reportStartMonth}
+                      onChange={setReportStartMonth}
+                      placeholder="Selecione o mês inicial"
+                      title="Selecionar mês inicial"
+                      className="w-full"
+                    />
                  </div>
 
                  <div className="grid gap-1.5">
@@ -1845,39 +1896,19 @@ export function Financeiro() {
                       <Label htmlFor="reportEndMonth" className="text-xs font-semibold">Mês Final</Label>
                       <span className="text-[10px] text-muted-foreground truncate">{formatMonthDisplay(reportEndMonth)}</span>
                     </div>
-                    <div className="relative flex items-center">
-                      <Input 
-                        ref={endMonthInputRef}
-                        id="reportEndMonth" 
-                        type="month" 
-                        value={reportEndMonth} 
-                        onChange={e => setReportEndMonth(e.target.value)} 
-                        onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
-                        className="w-full pr-9 bg-background cursor-pointer font-medium text-xs h-9"
-                        title="Clique para abrir o calendário"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="absolute right-1 h-7 w-7 text-muted-foreground hover:text-foreground"
-                        onClick={() => {
-                          try {
-                            endMonthInputRef.current?.showPicker();
-                          } catch {
-                            endMonthInputRef.current?.focus();
-                          }
-                        }}
-                        title="Abrir calendário"
-                      >
-                        <Calendar className="h-4 w-4 text-primary" />
-                      </Button>
-                    </div>
+                    <MonthYearPicker
+                      id="reportEndMonth"
+                      value={reportEndMonth}
+                      onChange={setReportEndMonth}
+                      placeholder="Selecione o mês final"
+                      title="Selecionar mês final"
+                      className="w-full"
+                    />
                  </div>
               </div>
 
               <div className="grid gap-1.5 pb-2">
-                 <Label className="text-xs font-semibold">Ordem de Impressão (Dizimistas / Relatórios)</Label>
+                 <Label className="text-xs font-semibold">Ordem de Impressão dos Relatórios</Label>
                  <Select value={reportSortOrder} onValueChange={(val: any) => setReportSortOrder(val)}>
                    <SelectTrigger className="text-xs h-9 bg-background">
                      <SelectValue placeholder="Selecione a ordem..." />
@@ -2064,34 +2095,7 @@ export function Financeiro() {
           </Dialog>
 
           
-          <Button 
-            variant="outline" 
-            className="border-emerald-300 text-emerald-800 hover:bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-300 font-semibold" 
-            onClick={() => setIsReconciliationModalOpen(true)}
-            title="Importe extratos OFX, Excel ou CSV e cruze automaticamente com o caixa da igreja"
-          >
-            <FileSpreadsheet className="mr-1.5 h-4 w-4 text-emerald-600" /> Conciliação Bancária (OFX)
-          </Button>
-
-          {/* Botão Carnê e Envelope Digital de Dízimos */}
-          <Button
-            variant="outline"
-            onClick={() => setIsCarneModalOpen(true)}
-            className="border-emerald-400 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 font-bold shadow-xs"
-            title="Gerar carnê semestral ou anual com chave Pix estática individual por membro"
-          >
-            <QrCode className="mr-1.5 h-4 w-4 text-emerald-600 dark:text-emerald-400" /> Carnê / Envelope Pix
-          </Button>
-
-          {/* Botão da Calculadora Financeira Eclesiástica */}
-          <Button
-            variant="outline"
-            onClick={() => setIsCalculatorOpen(true)}
-            className="border-purple-300 text-purple-800 hover:bg-purple-50 dark:border-purple-800 dark:text-purple-300 font-semibold shadow-xs"
-            title="Abrir Calculadora Eclesiástica rápida (Dízimos, Ofertas, Divisões e Contas)"
-          >
-            <Calculator className="mr-1.5 h-4 w-4 text-purple-600 dark:text-purple-400" /> Calculadora
-          </Button>
+          {/* Modais Financeiros Auxiliares */}
 
           {/* Modal Reutilizável de Visualização de Anexos (Imagem / PDF) com Portal Dialog */}
           <AttachmentViewerModal
@@ -2125,12 +2129,11 @@ export function Financeiro() {
             onClose={() => setIsEcoPrintOpen(false)}
             transactions={branchTransactions}
             activeBranchName={activeBranchName}
+            fornecedores={fornecedores}
+            members={members}
           />
 
           <Dialog open={isTransactionModalOpen} onOpenChange={setIsTransactionModalOpen}>
-            <DialogTrigger asChild>
-              {canAddTransaction && <Button onClick={handleOpenAddModal}><Plus className="mr-2 h-4 w-4" /> Nova Transação</Button>}
-            </DialogTrigger>
             <DialogContent className="w-[95vw] sm:max-w-[560px] max-h-[92vh] flex flex-col p-3.5 sm:p-6 overflow-x-hidden">
               <DialogHeader>
                 <div className="flex items-center justify-between gap-2">
@@ -2844,63 +2847,77 @@ export function Financeiro() {
               </div>
             </DialogContent>
           </Dialog>
-        </div>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 print:hidden">
-        <Card className="bg-slate-50 dark:bg-slate-950/20 border-slate-200 dark:border-slate-800 shadow-xs">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-xs font-semibold text-slate-700 dark:text-slate-400 uppercase tracking-wide">
-              Saldo do mês anterior ({summaryPrevMonthName})
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-slate-900 dark:text-slate-200">
-              R$ {saldoAnterior.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-            </div>
-            <p className="text-[11px] text-muted-foreground mt-1">Acumulado até {summaryPrevMonthName}</p>
-          </CardContent>
-        </Card>
-        <Card className="bg-emerald-50/40 dark:bg-emerald-950/10 border-emerald-200 dark:border-emerald-900/40 shadow-xs">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-xs font-semibold text-emerald-800 dark:text-emerald-400 uppercase tracking-wide">
-              Entradas do mês ({summaryCurrentMonthName})
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-              + R$ {totalEntradas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-            </div>
-            <p className="text-[11px] text-emerald-700/80 dark:text-emerald-400/80 mt-1">Total arrecadado no período</p>
-          </CardContent>
-        </Card>
-        <Card className="bg-rose-50/40 dark:bg-rose-950/10 border-rose-200 dark:border-rose-900/40 shadow-xs">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-xs font-semibold text-rose-800 dark:text-rose-400 uppercase tracking-wide">
-              Saídas do mês ({summaryCurrentMonthName})
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-rose-600 dark:text-rose-400">
-              - R$ {totalSaidas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-            </div>
-            <p className="text-[11px] text-rose-700/80 dark:text-rose-400/80 mt-1">Total despesas e pagamentos</p>
-          </CardContent>
-        </Card>
-        <Card className={saldoAtual >= 0 ? "bg-blue-50/40 dark:bg-blue-950/20 border-blue-200 dark:border-blue-900/50 shadow-xs" : "bg-red-50/40 dark:bg-red-950/20 border-red-200 dark:border-red-900/50 shadow-xs"}>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-xs font-semibold text-blue-900 dark:text-blue-300 uppercase tracking-wide">
-              Saldo a transportar para o mês ({summaryNextMonthName})
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className={`text-2xl font-bold ${saldoAtual >= 0 ? 'text-blue-700 dark:text-blue-300' : 'text-red-700 dark:text-red-400'}`}>
-              R$ {saldoAtual.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-            </div>
-            <p className="text-[11px] text-muted-foreground mt-1">Saldo líquido final transportado</p>
-          </CardContent>
-        </Card>
-      </div>
+      {/* Cards Interativos Financeiros */}
+      {(() => {
+        const prevYm = `${sumPrevDate.getFullYear()}-${String(sumPrevDate.getMonth() + 1).padStart(2, '0')}`;
+        const commitmentRate = totalEntradas > 0 ? Math.round((totalSaidas / totalEntradas) * 100) : 0;
+        const periodResult = totalEntradas - totalSaidas;
+
+        return (
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 print:hidden">
+            <MetricCard
+              title={`Saldo Anterior (${summaryPrevMonthName})`}
+              value={`R$ ${saldoAnterior.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
+              subtitle={`Acumulado até ${summaryPrevMonthName}`}
+              icon={History}
+              tone="neutral"
+              footerLeft="Competência anterior"
+              actionLabel="Ver mês"
+              onClick={() => {
+                setMonthFilter(prevYm);
+                setActiveMainTab("transacoes");
+              }}
+            />
+
+            <MetricCard
+              title={`Entradas (${summaryCurrentMonthName})`}
+              value={`+ R$ ${totalEntradas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
+              subtitle="Total arrecadado no período"
+              icon={ArrowUpCircle}
+              tone="emerald"
+              active={typeFilter === "entrada"}
+              footerLeft={typeFilter === "entrada" ? "Filtro de entradas ativo" : "Dízimos, ofertas e doações"}
+              actionLabel={typeFilter === "entrada" ? "Mostrar tudo" : "Filtrar entradas"}
+              onClick={() => {
+                setTypeFilter(prev => (prev === "entrada" ? "all" : "entrada"));
+                setActiveMainTab("transacoes");
+              }}
+            />
+
+            <MetricCard
+              title={`Saídas (${summaryCurrentMonthName})`}
+              value={`- R$ ${totalSaidas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
+              subtitle="Total de despesas no período"
+              icon={ArrowDownCircle}
+              tone="rose"
+              active={typeFilter === "saida"}
+              footerLeft={typeFilter === "saida" ? "Filtro de saídas ativo" : "Contas, repasses e compras"}
+              actionLabel={typeFilter === "saida" ? "Mostrar tudo" : "Filtrar saídas"}
+              onClick={() => {
+                setTypeFilter(prev => (prev === "saida" ? "all" : "saida"));
+                setActiveMainTab("transacoes");
+              }}
+            />
+
+            <MetricCard
+              title={`Saldo a Transportar (${summaryNextMonthName})`}
+              value={`R$ ${saldoAtual.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
+              subtitle={`Resultado do mês: ${periodResult >= 0 ? "+" : "-"} R$ ${Math.abs(periodResult).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
+              icon={Wallet}
+              tone={saldoAtual >= 0 ? "blue" : "rose"}
+              progress={totalEntradas > 0 ? Math.min(100, commitmentRate) : 0}
+              footerLeft={totalEntradas > 0 ? `${commitmentRate}% da receita utilizada` : "Saldo líquido transportado"}
+              actionLabel="Painel Visual"
+              onClick={() => {
+                setTypeFilter("all");
+                setActiveMainTab("d3-painel");
+              }}
+            />
+          </div>
+        );
+      })()}
 
 
       <Tabs value={activeMainTab} onValueChange={setActiveMainTab} className="w-full space-y-6">
@@ -3006,33 +3023,14 @@ export function Financeiro() {
                   </PopoverContent>
                 </Popover>
 
-                <div className="relative flex items-center w-full sm:w-[160px]">
-                  <Input
-                    ref={tableMonthInputRef}
-                    type="month"
-                    className="w-full pr-8 cursor-pointer bg-background"
-                    value={monthFilter}
-                    onChange={(e) => setMonthFilter(e.target.value)}
-                    onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
-                    title="Mês de Referência"
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="absolute right-1 h-7 w-7 text-muted-foreground hover:text-foreground"
-                    onClick={() => {
-                      try {
-                        tableMonthInputRef.current?.showPicker();
-                      } catch {
-                        tableMonthInputRef.current?.focus();
-                      }
-                    }}
-                    title="Escolher mês no calendário"
-                  >
-                    <Calendar className="h-4 w-4 text-primary" />
-                  </Button>
-                </div>
+                <MonthYearPicker
+                  value={monthFilter}
+                  onChange={setMonthFilter}
+                  allowClear
+                  clearLabel="Todos os meses"
+                  title="Mês de Referência"
+                  className="w-full sm:w-[195px]"
+                />
 
                 {/* Indicador e Controle de Trava do Mês */}
                 {isCurrentMonthLocked ? (

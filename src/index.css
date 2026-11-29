@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -6,8 +6,8 @@
 @custom-variant dark (&:is(.dark, .dark *));
 
 @theme inline {
-    --font-heading: "Inter", var(--font-sans);
-    --font-sans: 'Inter', sans-serif;
+    --font-heading: "Outfit", "Plus Jakarta Sans", sans-serif;
+    --font-sans: "Plus Jakarta Sans", sans-serif;
 
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
@@ -425,7 +425,22 @@
     padding: 0 !important;
   }
   
-  .card, table, tr, img, .avoid-page-break {
+  .card, tr, img, .avoid-page-break {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  table {
+    page-break-inside: auto !important;
+    break-inside: auto !important;
+  }
+
+  thead {
+    display: table-header-group !important;
+  }
+
+  tfoot {
+    display: table-row-group !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;
   }
@@ -471,9 +486,20 @@
   }
 }
 
-/* Ensure UI is never frozen by stuck modal pointer-events */
+/* Ensure UI is never frozen by stuck modal pointer-events or closing overlays */
 body {
   pointer-events: auto !important;
+}
+
+[data-sidebar-root] {
+  pointer-events: auto !important;
+}
+
+[data-radix-portal] [data-state="closed"],
+[data-state="closed"][data-radix-dialog-overlay],
+[data-state="closed"][role="dialog"],
+[data-state="closed"][role="listbox"] {
+  pointer-events: none !important;
 }
 
 /* Previne rolagem horizontal em celulares e telas pequenas */

@@ -29,8 +29,10 @@ import { ValidarCrachaPublico } from "./pages/ValidarCrachaPublico";
 import { CarteirinhaMembroPublica } from "./pages/CarteirinhaMembroPublica";
 import { Button } from "./components/ui/button";
 import { AccessDeniedScreen } from "./components/common/AccessDeniedScreen";
-import { doc, getDocFromServer } from "firebase/firestore";
-import { db } from "./lib/firebase";
+import { doc, getDocFromServer } from "@/lib/sandboxFirestore";
+import { onAuthStateChanged } from "firebase/auth";
+import { auth, db } from "./lib/firebase";
+import { subscribeChurchConfigsSync } from "./lib/churchConfigSync";
 
 // Validates active connection to Firestore on initialization
 async function testFirestoreConnection() {
@@ -175,7 +177,16 @@ function AppRoutes() {
 
 export default function App() {
   useEffect(() => {
-    testFirestoreConnection();
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser) {
+        testFirestoreConnection();
+      }
+    });
+    const unsubConfig = subscribeChurchConfigsSync();
+    return () => {
+      unsubAuth();
+      unsubConfig();
+    };
   }, []);
 
   return (

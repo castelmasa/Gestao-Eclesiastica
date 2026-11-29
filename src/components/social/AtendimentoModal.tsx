@@ -27,6 +27,7 @@ import {
   TIPO_AUXILIO_LABELS
 } from "@/types/social";
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
+import { drawChurchLogoInPdf } from "@/lib/churchLogoHelper";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { toast } from "sonner";
@@ -78,19 +79,22 @@ export function AtendimentoModal({
       const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
       const leadership = getChurchLeadershipConfig(atendimentoData.branchId, branches);
 
-      // Topo Institucional
+      // Topo Institucional com Logo dos Parâmetros
       doc.setFillColor(30, 41, 59);
       doc.rect(14, 12, 182, 18, "F");
+
+      const addedLogo = drawChurchLogoInPdf(doc, leadership.church.logoUrl, 16, 13.5, 15, 15, atendimentoData.branchId);
+      const centerX = addedLogo ? 113 : 105;
 
       doc.setFont("helvetica", "bold");
       doc.setFontSize(11);
       doc.setTextColor(255, 255, 255);
-      doc.text(leadership.church.name.toUpperCase(), 105, 19, { align: "center" });
+      doc.text(leadership.church.name.toUpperCase(), centerX, 19, { align: "center", maxWidth: addedLogo ? 156 : 176 });
 
       doc.setFont("helvetica", "normal");
       doc.setFontSize(8);
       doc.setTextColor(226, 232, 240);
-      doc.text(`SERVIÇO DE ASSISTÊNCIA SOCIAL | COMPROVANTE & RECIBO DE ENTREGA`, 105, 25, { align: "center" });
+      doc.text(`SERVIÇO DE ASSISTÊNCIA SOCIAL | COMPROVANTE & RECIBO DE ENTREGA`, centerX, 25, { align: "center", maxWidth: addedLogo ? 156 : 176 });
 
       // Dados do Recibo
       doc.setFont("helvetica", "bold");

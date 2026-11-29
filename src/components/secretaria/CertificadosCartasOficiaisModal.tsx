@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef, useMemo, useId } from "react";
 import {
   Dialog,
   DialogContent,
@@ -17,7 +17,6 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
 import {
   Award,
-  FileText,
   Printer,
   Download,
   RotateCcw,
@@ -26,8 +25,6 @@ import {
   User,
   Baby,
   Droplet,
-  Send,
-  FileCheck2,
   CheckCircle2,
   FileImage,
   Palette,
@@ -41,17 +38,171 @@ import {
   Trash2,
   Brush,
   AlignLeft,
-  AlignCenter
+  AlignCenter,
+  Heart,
+  GraduationCap,
+  Shield,
+  Users,
+  History,
+  Bookmark,
+  Search,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { toPng } from "html-to-image";
 import jsPDF from "jspdf";
-import { printDocument, downloadElementAsPdf } from "@/lib/printUtils";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
-import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
+import { getChurchLeadershipConfig, getResolvedReportChurchConfig } from "@/lib/churchConfigHelper";
 import { useBranch } from "@/contexts/BranchContext";
+import { auth, db } from "@/lib/firebase";
+import { collection, addDoc, deleteDoc, doc, onSnapshot } from "@/lib/sandboxFirestore";
 
-export type DocType = "batismo" | "apresentacao" | "membrasia";
+export type DocType = "batismo" | "apresentacao" | "membrasia" | "consagracao" | "casamento" | "curso";
+
+const DOC_TYPE_LABELS: Record<DocType, string> = {
+  batismo: "Batismo nas Águas",
+  apresentacao: "Apresentação de Criança",
+  membrasia: "Membrasia",
+  consagracao: "Consagração de Obreiros",
+  casamento: "Casamento / Bênção Matrimonial",
+  curso: "Conclusão de Curso / Discipulado",
+};
+
+type ColorTintMode = "original" | "grayscale" | "sepia" | "gold" | "blue" | "wine" | "emerald" | "custom";
+
+interface PerModelBgConfig {
+  url: string;
+  modelId?: string;
+  fit: "cover" | "contain" | "fill";
+  scale: number;
+  opacity: number;
+  colorMode: ColorTintMode;
+  colorHex: string;
+}
+
+interface CertificateStyleSnapshot {
+  headerLayout: "left_logo" | "center";
+  fontFamilyTitle: string;
+  fontFamilyName: string;
+  fontFamilyBody: string;
+  fontSizeHeader: number;
+  fontSizeTitle: number;
+  fontSizeIntro: number;
+  fontSizeName: number;
+  fontSizeBody: number;
+  fontSizeDetails: number;
+  fontSizeSignatures: number;
+  colorTitle: string;
+  colorName: string;
+  colorBody: string;
+  colorAccentBorder: string;
+  textEffect: "none" | "shadow" | "gold_glow" | "emboss";
+  bgType: "white" | "pergaminho" | "marfim" | "ouro_soft" | "azul_royal" | "vinho_imperial" | "esmeralda" | "custom_img";
+  bgImageFit: "cover" | "contain" | "fill";
+  bgModelId?: string | null;
+  customBgInlineUrl?: string;
+  customBgScale: number;
+  customBgOpacity: number;
+  customBgColorMode: ColorTintMode;
+  customBgColorHex: string;
+  headerLogoSize: number;
+  headerLogoColorMode: ColorTintMode;
+  headerLogoColorHex: string;
+  borderPattern: "gold_double" | "filigrana_royal" | "moldura_tripla" | "minimalista" | "none";
+  sealType: "none" | "red_ribbon" | "silver_badge" | "emerald_seal";
+  showWatermark: boolean;
+  watermarkOpacity: number;
+  watermarkScale: number;
+  includeDigitalSignatures: boolean;
+}
+
+interface CertificatePreset {
+  id: string;
+  name: string;
+  docType: DocType;
+  branchId?: string;
+  createdAt: string;
+  style: CertificateStyleSnapshot;
+}
+
+interface CertificateHistoryItem {
+  id: string;
+  docType: DocType;
+  customTitle: string;
+  introPhrase: string;
+  candidateName: string;
+  spouseName?: string;
+  candidateRole?: string;
+  fatherName?: string;
+  motherName?: string;
+  courseName?: string;
+  courseHours?: string;
+  eventDate: string;
+  candidateBirthDate?: string;
+  celebrantPastor?: string;
+  customVerse?: string;
+  customText: string;
+  churchHeaderName?: string;
+  churchHeaderBranch?: string;
+  churchCnpj?: string;
+  churchAddress?: string;
+  churchBairro?: string;
+  churchCity?: string;
+  pastorName?: string;
+  pastorTitle?: string;
+  secName?: string;
+  secTitle?: string;
+  branchId?: string;
+  actionType: "pdf" | "print" | "png" | "lote";
+  issuedAt: string;
+  issuedBy?: string;
+  styleSnapshot?: CertificateStyleSnapshot;
+}
+
+enum OperationType {
+  CREATE = "create",
+  UPDATE = "update",
+  DELETE = "delete",
+  LIST = "list",
+  GET = "get",
+  WRITE = "write",
+}
+
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: Array<{ providerId?: string | null; email?: string | null }>;
+  };
+}
+
+function logFirestoreError(error: unknown, operationType: OperationType, path: string | null): FirestoreErrorInfo {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authInfo: {
+      userId: auth.currentUser?.uid ?? null,
+      email: auth.currentUser?.email ?? null,
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
+      tenantId: auth.currentUser?.tenantId ?? null,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+  };
+  console.error("Firestore Error:", JSON.stringify(errInfo));
+  return errInfo;
+}
 
 interface CustomBgModel {
   id: string;
@@ -63,7 +214,25 @@ interface CustomBgModel {
 interface CertificadosCartasOficiaisModalProps {
   isOpen: boolean;
   onClose: () => void;
-  members?: Array<{ id: string; name: string; role?: string; phone?: string; birthDate?: string; baptismDate?: string; spouseName?: string; parents?: string }>;
+  members?: Array<{
+    id: string;
+    name: string;
+    role?: string;
+    phone?: string;
+    birthDate?: string;
+    dataNascimento?: string;
+    baptismDate?: string;
+    dataBatismo?: string;
+    membroDesde?: string;
+    spouseName?: string;
+    conjuge?: string;
+    parents?: string;
+    filiacao?: string;
+    pai?: string;
+    mae?: string;
+    fatherName?: string;
+    motherName?: string;
+  }>;
   churchData?: any;
   activeBranchName?: string;
   activeBranchId?: string;
@@ -71,13 +240,59 @@ interface CertificadosCartasOficiaisModalProps {
   secretaryName?: string;
 }
 
+function normalizeToIsoDate(raw?: string): string {
+  if (!raw || typeof raw !== "string") return "";
+  const cleaned = raw.trim();
+  if (!cleaned) return "";
+  if (/^\d{4}-\d{2}-\d{2}/.test(cleaned)) {
+    return cleaned.slice(0, 10);
+  }
+  const brMatch = cleaned.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (brMatch) {
+    const [, dd, mm, yyyy] = brMatch;
+    return `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
+  }
+  return "";
+}
+
+function extractParentNames(member: any): { father: string; mother: string } {
+  const fatherDirect = (member?.fatherName || member?.pai || "").trim();
+  const motherDirect = (member?.motherName || member?.mae || "").trim();
+  if (fatherDirect || motherDirect) {
+    return { father: fatherDirect, mother: motherDirect };
+  }
+  const combined = (member?.parents || member?.filiacao || "").trim();
+  if (!combined) return { father: "", mother: "" };
+  const sep = combined.includes("/") ? "/" : combined.includes("&") ? "&" : /\s+e\s+/i.test(combined) ? /\s+e\s+/i : null;
+  if (!sep) return { father: combined, mother: "" };
+  const parts = combined.split(sep).map((s: string) => s.trim()).filter(Boolean);
+  return { father: parts[0] || "", mother: parts[1] || "" };
+}
+
+function safeColorInputHex(hex: string, fallback = "#92400E"): string {
+  return /^#[0-9a-fA-F]{6}$/.test((hex || "").trim()) ? hex.trim() : fallback;
+}
+
+const CERTIFICATE_GOOGLE_FONTS_URL =
+  "https://fonts.googleapis.com/css2?family=Alex+Brush&family=Allura&family=Bodoni+Moda:ital,opsz,wght@0,6..96,500;0,6..96,700;1,6..96,500&family=Cinzel+Decorative:wght@700;900&family=Cinzel:wght@600;800;900&family=Cormorant+Garamond:ital,wght@0,500;0,700;1,600&family=Crimson+Text:ital,wght@0,400;0,700;1,400&family=Dancing+Script:wght@600;700&family=EB+Garamond:ital,wght@0,500;0,700;1,500&family=Great+Vibes&family=Inter:wght@400;600;700&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Lora:ital,wght@0,500;0,700;1,500&family=Merriweather:ital,wght@0,400;0,700;1,400&family=Montserrat:wght@500;700;900&family=Open+Sans:wght@400;600;700&family=Parisienne&family=Pinyon+Script&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Poppins:wght@400;600;700&family=Raleway:wght@500;700&family=Sacramento&family=Tangerine:wght@700&display=swap";
+
 // Available Fonts for Dynamic Injection
 const FONT_OPTIONS_TITLE = [
   { label: "Cinzel (Clássico Eclesiástico)", value: "'Cinzel', serif" },
+  { label: "Cinzel Decorative (Solene Ornamental)", value: "'Cinzel Decorative', serif" },
   { label: "Playfair Display (Elegante & Solene)", value: "'Playfair Display', serif" },
+  { label: "Cormorant Garamond (Nobre Clássico)", value: "'Cormorant Garamond', serif" },
+  { label: "Bodoni Moda (Editorial Imperial)", value: "'Bodoni Moda', serif" },
+  { label: "Libre Baskerville (Tradicional)", value: "'Libre Baskerville', serif" },
+  { label: "EB Garamond (Diplomático)", value: "'EB Garamond', serif" },
+  { label: "Lora (Serifado Suave)", value: "'Lora', serif" },
+  { label: "Merriweather (Solidez Clássica)", value: "'Merriweather', serif" },
   { label: "Great Vibes (Caligrafia Fluida)", value: "'Great Vibes', cursive" },
   { label: "Pinyon Script (Manuscrito Imperial)", value: "'Pinyon Script', cursive" },
+  { label: "Alex Brush (Caligrafia Artística)", value: "'Alex Brush', cursive" },
   { label: "Montserrat (Moderno & Limpo)", value: "'Montserrat', sans-serif" },
+  { label: "Raleway (Contemporâneo Fino)", value: "'Raleway', sans-serif" },
+  { label: "Poppins (Moderno Geométrico)", value: "'Poppins', sans-serif" },
   { label: "Georgia (Tradicional Acadêmico)", value: "Georgia, serif" },
   { label: "Times New Roman (Formal)", value: "'Times New Roman', Times, serif" }
 ];
@@ -85,17 +300,38 @@ const FONT_OPTIONS_TITLE = [
 const FONT_OPTIONS_NAME = [
   { label: "Great Vibes (Caligrafia Solene)", value: "'Great Vibes', cursive" },
   { label: "Pinyon Script (Manuscrito Nobre)", value: "'Pinyon Script', cursive" },
-  { label: "Cinzel (Caixa Alta Majestosa)", value: "'Cinzel', serif" },
+  { label: "Alex Brush (Caligrafia Assinatura)", value: "'Alex Brush', cursive" },
+  { label: "Allura (Manuscrito Elegante)", value: "'Allura', cursive" },
+  { label: "Parisienne (Caligrafia Clássica)", value: "'Parisienne', cursive" },
+  { label: "Sacramento (Manuscrito Fino)", value: "'Sacramento', cursive" },
+  { label: "Tangerine (Caligrafia Real)", value: "'Tangerine', cursive" },
+  { label: "Dancing Script (Caligrafia Dinâmica)", value: "'Dancing Script', cursive" },
+  { label: "Cinzel (Majestosa)", value: "'Cinzel', serif" },
+  { label: "Cinzel Decorative (Ornamental)", value: "'Cinzel Decorative', serif" },
+  { label: "Cormorant Garamond (Serifada Nobre)", value: "'Cormorant Garamond', serif" },
   { label: "Playfair Display (Serifado Sofisticado)", value: "'Playfair Display', serif" },
-  { label: "Montserrat (Caixa Alta Moderna)", value: "'Montserrat', sans-serif" },
+  { label: "Bodoni Moda (Editorial Clássico)", value: "'Bodoni Moda', serif" },
+  { label: "Libre Baskerville (Clássico Formal)", value: "'Libre Baskerville', serif" },
+  { label: "Montserrat (Moderna Limpa)", value: "'Montserrat', sans-serif" },
+  { label: "Poppins (Moderna Legível)", value: "'Poppins', sans-serif" },
   { label: "Georgia (Formal)", value: "Georgia, serif" }
 ];
 
 const FONT_OPTIONS_BODY = [
   { label: "Times New Roman (Clássico Eclesiástico)", value: "'Times New Roman', Times, serif" },
+  { label: "EB Garamond (Editorial Diplomático)", value: "'EB Garamond', serif" },
+  { label: "Cormorant Garamond (Clássico Refinado)", value: "'Cormorant Garamond', serif" },
+  { label: "Crimson Text (Livros & Certidões)", value: "'Crimson Text', serif" },
+  { label: "Lora (Leitura Equilibrada)", value: "'Lora', serif" },
+  { label: "Libre Baskerville (Tradicional)", value: "'Libre Baskerville', serif" },
+  { label: "Merriweather (Serifado Forte)", value: "'Merriweather', serif" },
   { label: "Georgia (Leitura Fluida)", value: "Georgia, serif" },
   { label: "Playfair Display (Serifado Suave)", value: "'Playfair Display', serif" },
-  { label: "Montserrat (Sans-Serif Limpo)", value: "'Montserrat', sans-serif" }
+  { label: "Montserrat (Sans-Serif Limpo)", value: "'Montserrat', sans-serif" },
+  { label: "Open Sans (Moderno Nítido)", value: "'Open Sans', sans-serif" },
+  { label: "Poppins (Moderno Suave)", value: "'Poppins', sans-serif" },
+  { label: "Raleway (Elegante Minimalista)", value: "'Raleway', sans-serif" },
+  { label: "Inter (Digital Corporativo)", value: "'Inter', sans-serif" }
 ];
 
 export function CertificadosCartasOficiaisModal({
@@ -111,20 +347,49 @@ export function CertificadosCartasOficiaisModal({
   const { activeBranch, branches } = useBranch();
   const currentBranch = activeBranchId || activeBranch;
 
+  const [configVersion, setConfigVersion] = useState(0);
+  useEffect(() => {
+    const bump = () => setConfigVersion(v => v + 1);
+    window.addEventListener("churchConfigUpdated", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
+
   // Inject Google Fonts dynamically when modal mounts
   useEffect(() => {
     const fontId = "certificate-google-fonts";
-    if (!document.getElementById(fontId)) {
+    const existing = document.getElementById(fontId) as HTMLLinkElement | null;
+    if (!existing) {
       const link = document.createElement("link");
       link.id = fontId;
       link.rel = "stylesheet";
-      link.href = "https://fonts.googleapis.com/css2?family=Cinzel:wght@600;800;900&family=Great+Vibes&family=Montserrat:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Pinyon+Script&display=swap";
+      link.crossOrigin = "anonymous";
+      link.href = CERTIFICATE_GOOGLE_FONTS_URL;
       document.head.appendChild(link);
+    } else {
+      existing.crossOrigin = "anonymous";
+      if (existing.href !== CERTIFICATE_GOOGLE_FONTS_URL) {
+        existing.href = CERTIFICATE_GOOGLE_FONTS_URL;
+      }
     }
   }, []);
 
-  // Leadership Config dos Parâmetros do Sistema
-  const leadership = useMemo(() => getChurchLeadershipConfig(currentBranch, branches), [currentBranch, branches, isOpen]);
+  // Leadership & Report Config dos Parâmetros do Sistema
+  const leadership = useMemo(
+    () => getChurchLeadershipConfig(currentBranch, branches),
+    [currentBranch, branches, isOpen, configVersion]
+  );
+  const resolvedReportConfig = useMemo(
+    () => getResolvedReportChurchConfig(currentBranch, branches),
+    [currentBranch, branches, isOpen, configVersion]
+  );
+
+  const filterIdSuffix = useId().replace(/:/g, "");
+  const headerLogoFilterId = `cert-header-logo-tint-${filterIdSuffix}`;
+  const customBgFilterId = `cert-custom-bg-tint-${filterIdSuffix}`;
 
   // Document Type & Core Settings (Apenas Certificados Solenes: Batismo, Apresentação e Membrasia)
   const [docType, setDocType] = useState<DocType>("batismo");
@@ -132,31 +397,83 @@ export function CertificadosCartasOficiaisModal({
   const [inputMode, setInputMode] = useState<"member" | "custom">("member");
   const [selectedMemberId, setSelectedMemberId] = useState<string>("none");
 
-  // Layout do Cabeçalho: "left_logo" (Logo à esquerda + dados à direita) vs "center" (Centralizado)
-  const [headerLayout, setHeaderLayout] = useState<"left_logo" | "center">("left_logo");
+  // Layout do Cabeçalho: padrão centralizado conforme solicitado ("center")
+  const [headerLayout, setHeaderLayout] = useState<"left_logo" | "center">("center");
 
-  // Editable Header & Titles
-  const [churchHeaderName, setChurchHeaderName] = useState<string>("IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO");
-  const [churchHeaderBranch, setChurchHeaderBranch] = useState<string>("2ª Congregação • MINISTÉRIO NACIONAL OBPC");
+  // Editable Header & Institutional Info
+  const [churchHeaderName, setChurchHeaderName] = useState<string>("Igreja Evangélica Pentecostal O Brasil para Cristo");
+  const [churchHeaderBranch, setChurchHeaderBranch] = useState<string>("");
+  const [churchCnpj, setChurchCnpj] = useState<string>("");
+  const [churchAddress, setChurchAddress] = useState<string>("");
+  const [churchBairro, setChurchBairro] = useState<string>("");
+  const [churchCity, setChurchCity] = useState<string>("");
   const [customTitle, setCustomTitle] = useState<string>("CERTIFICADO DE BATISMO NAS ÁGUAS");
   const [introPhrase, setIntroPhrase] = useState<string>("Certificamos que o(a) amado(a) irmão(ã)");
 
-  // Editable Form Content Fields (Digitação Livre ou Puxado do Membro)
-  const [candidateName, setCandidateName] = useState<string>("MARIA FRANCINETE DOS SANTOS");
-  const [candidateRole, setCandidateRole] = useState<string>("Membro em Plena Comunhão");
-  const [eventDate, setEventDate] = useState<string>(new Date().toISOString().split("T")[0]);
+  const formatDateBRStatic = (isoDateStr: string) => {
+    if (!isoDateStr) return new Date().toLocaleDateString("pt-BR", { day: "numeric", month: "long", year: "numeric" });
+    try {
+      const iso = normalizeToIsoDate(isoDateStr);
+      if (iso) {
+        const [y, m, d] = iso.split("-");
+        const dateObj = new Date(Number(y), Number(m) - 1, Number(d));
+        if (!isNaN(dateObj.getTime())) {
+          return dateObj.toLocaleDateString("pt-BR", { day: "numeric", month: "long", year: "numeric" });
+        }
+      }
+      return isoDateStr;
+    } catch {
+      return isoDateStr;
+    }
+  };
+
+  const buildDefaultBodyText = (
+    type: DocType,
+    eventDateStr: string,
+    birthDateStr: string,
+    roleStr = "",
+    courseNameStr = "",
+    courseHoursStr = ""
+  ) => {
+    const formattedEvent = formatDateBRStatic(eventDateStr);
+    const formattedBirth = birthDateStr ? formatDateBRStatic(birthDateStr) : "____/____/________";
+    if (type === "batismo") {
+      return `Atestamos para os devidos fins que o(a) irmão(ã) acima nominado(a) foi devidamente batizado(a) nas águas por imersão no dia ${formattedEvent}, conforme o mandamento do Nosso Senhor Jesus Cristo, sendo recebido(a) na comunhão do corpo de Cristo.`;
+    }
+    if (type === "apresentacao") {
+      return `Certificamos que a criança acima nominada, nascida em ${formattedBirth}, foi apresentada ao Senhor Jesus Cristo em culto solene de gratidão no dia ${formattedEvent}, recebendo a oração da igreja e a bênção eclesiástica pastoral.`;
+    }
+    if (type === "consagracao") {
+      const rolePart = roleStr.trim() ? ` na função de ${roleStr.trim()}` : "";
+      return `Certificamos que o(a) amado(a) irmão(ã) acima nominado(a) foi solenemente consagrado(a) ao santo ministério${rolePart} no dia ${formattedEvent}, após aprovação do conselho ministerial, comprometendo-se a servir com fidelidade à obra de Deus.`;
+    }
+    if (type === "casamento") {
+      return `Certificamos que o casal acima nominado recebeu a solene Bênção Matrimonial diante de Deus e da Igreja no dia ${formattedEvent}, unindo-se em santo matrimônio segundo os princípios das Sagradas Escrituras.`;
+    }
+    if (type === "curso") {
+      const coursePart = courseNameStr.trim() || "Discipulado Cristão";
+      const hoursPart = courseHoursStr.trim() ? ` (carga horária de ${courseHoursStr.trim()})` : "";
+      return `Certificamos que o(a) aluno(a) acima nominado(a) concluiu com êxito e aproveitamento o curso de ${coursePart}${hoursPart}, encerrado em ${formattedEvent}.`;
+    }
+    return `Certificamos que o(a) irmão(ã) acima nominado(a) encontra-se devidamente matriculado(a) nos registros da Secretaria Geral desta igreja desde ${formattedEvent}, estando em plena comunhão espiritual, ética e doutrinária.`;
+  };
+
+  // Editable Form Content Fields (Digitação Livre ou Puxado do Membro - sem cargo obrigatório)
+  const initialEventDate = new Date().toISOString().split("T")[0];
+  const [candidateName, setCandidateName] = useState<string>("Maria Francinete dos Santos");
+  const [spouseName, setSpouseName] = useState<string>("João Batista da Silva");
+  const [candidateRole, setCandidateRole] = useState<string>("");
+  const [courseName, setCourseName] = useState<string>("Discipulado & Doutrina Bíblica");
+  const [courseHours, setCourseHours] = useState<string>("40 horas");
+  const [eventDate, setEventDate] = useState<string>(initialEventDate);
   const [candidateBirthDate, setCandidateBirthDate] = useState<string>("");
   const [eventLocation, setEventLocation] = useState<string>("Sede da Igreja OBPC");
   const [fatherName, setFatherName] = useState<string>("Manoel Francisco dos Santos");
   const [motherName, setMotherName] = useState<string>("Ana Maria dos Santos");
   const [celebrantPastor, setCelebrantPastor] = useState<string>("");
-  const [bookNumber, setBookNumber] = useState<string>("01");
-  const [pageNumber, setPageNumber] = useState<string>("42");
-  const [recordNumber, setRecordNumber] = useState<string>("128");
   const [customVerse, setCustomVerse] = useState<string>("\"Quem crer e for batizado será salvo.\" - Marcos 16:16");
-  const [customText, setCustomText] = useState<string>(
-    "Atestamos para os devidos fins que o(a) irmão(ã) acima nominado(a) foi devidamente batizado(a) nas águas por imersão, conforme o mandamento do Nosso Senhor Jesus Cristo, sendo recebido(a) na comunhão do corpo de Cristo."
-  );
+  const [customText, setCustomText] = useState<string>(() => buildDefaultBodyText("batismo", initialEventDate, ""));
+  const [hasManualBodyEdit, setHasManualBodyEdit] = useState<boolean>(false);
 
   // Assinantes e Assinaturas Vindas Direto dos Parâmetros
   const [pastorTitle, setPastorTitle] = useState<string>("Pastor Presidente");
@@ -167,14 +484,18 @@ export function CertificadosCartasOficiaisModal({
   const [secName, setSecName] = useState<string>("");
   const [secSignatureUrl, setSecSignatureUrl] = useState<string>("");
 
-  // Typography & Styling Control State
+  // Typography & Styling Control State (tamanho configurável para todas as informações)
   const [fontFamilyTitle, setFontFamilyTitle] = useState<string>("'Cinzel', serif");
   const [fontFamilyName, setFontFamilyName] = useState<string>("'Great Vibes', cursive");
   const [fontFamilyBody, setFontFamilyBody] = useState<string>("'Times New Roman', Times, serif");
 
+  const [fontSizeHeader, setFontSizeHeader] = useState<number>(13);
   const [fontSizeTitle, setFontSizeTitle] = useState<number>(28);
-  const [fontSizeName, setFontSizeName] = useState<number>(32);
-  const [fontSizeBody, setFontSizeBody] = useState<number>(14);
+  const [fontSizeIntro, setFontSizeIntro] = useState<number>(14);
+  const [fontSizeName, setFontSizeName] = useState<number>(36);
+  const [fontSizeBody, setFontSizeBody] = useState<number>(15);
+  const [fontSizeDetails, setFontSizeDetails] = useState<number>(12);
+  const [fontSizeSignatures, setFontSizeSignatures] = useState<number>(11);
 
   const [colorTitle, setColorTitle] = useState<string>("#92400E");
   const [colorName, setColorName] = useState<string>("#78350F");
@@ -183,10 +504,31 @@ export function CertificadosCartasOficiaisModal({
 
   const [textEffect, setTextEffect] = useState<"none" | "shadow" | "gold_glow" | "emboss">("shadow");
 
-  // Background Models, Textures & Uploads
+  // Background Models, Textures, Uploads & Logo Customization (Tamanho + Coloração)
   const [bgType, setBgType] = useState<"white" | "pergaminho" | "marfim" | "ouro_soft" | "azul_royal" | "vinho_imperial" | "esmeralda" | "custom_img">("pergaminho");
-  const [bgImageFit, setBgImageFit] = useState<"cover" | "contain" | "fill">("cover");
+  const [bgImageFit, setBgImageFit] = useState<"cover" | "contain" | "fill">("contain");
   const [customBgImageUrl, setCustomBgImageUrl] = useState<string>("");
+  const [activeBgModelId, setActiveBgModelId] = useState<string | null>(null);
+  const [customBgScale, setCustomBgScale] = useState<number>(85);
+  const [customBgOpacity, setCustomBgOpacity] = useState<number>(0.22);
+  const [customBgColorMode, setCustomBgColorMode] = useState<ColorTintMode>("original");
+  const [customBgColorHex, setCustomBgColorHex] = useState<string>("#92400E");
+
+  // Imagens de fundo associadas a cada modelo de certificado (permite upload para todos os modelos)
+  const [customBgByType, setCustomBgByType] = useState<Partial<Record<DocType, PerModelBgConfig>>>(() => {
+    try {
+      const saved = localStorage.getItem("church_certificate_bg_by_type");
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  // Logo da Igreja (Cabeçalho): upload opcional, tamanho e coloração
+  const [customHeaderLogoUrl, setCustomHeaderLogoUrl] = useState<string>("");
+  const [headerLogoSize, setHeaderLogoSize] = useState<number>(60);
+  const [headerLogoColorMode, setHeaderLogoColorMode] = useState<ColorTintMode>("original");
+  const [headerLogoColorHex, setHeaderLogoColorHex] = useState<string>("#92400E");
 
   // Saved Custom Background Models Gallery (stored in localStorage)
   const [savedBgModels, setSavedBgModels] = useState<CustomBgModel[]>(() => {
@@ -199,54 +541,263 @@ export function CertificadosCartasOficiaisModal({
   });
 
   const [borderPattern, setBorderPattern] = useState<"gold_double" | "filigrana_royal" | "moldura_tripla" | "minimalista" | "none">("gold_double");
-  const [sealType, setSealType] = useState<"gold_3d" | "red_ribbon" | "silver_badge" | "emerald_seal" | "none">("gold_3d");
+  const [sealType, setSealType] = useState<"none" | "red_ribbon" | "silver_badge" | "emerald_seal">("none");
 
   const [showWatermark, setShowWatermark] = useState<boolean>(true);
   const [watermarkOpacity, setWatermarkOpacity] = useState<number>(0.05);
+  const [watermarkScale, setWatermarkScale] = useState<number>(100);
   const [includeDigitalSignatures, setIncludeDigitalSignatures] = useState<boolean>(true);
 
+  // Abas, Emissão em Lote, Favoritos e Histórico
+  const [activeLeftTab, setActiveLeftTab] = useState<string>("conteudo");
+  const [batchSelectedMemberIds, setBatchSelectedMemberIds] = useState<string[]>([]);
+  const [batchSearchTerm, setBatchSearchTerm] = useState<string>("");
+  const [batchManualLines, setBatchManualLines] = useState<string>("");
+  const [batchGenerating, setBatchGenerating] = useState<boolean>(false);
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
+  const [batchOverride, setBatchOverride] = useState<{
+    candidateName: string;
+    spouseName?: string;
+    candidateRole?: string;
+    fatherName?: string;
+    motherName?: string;
+    candidateBirthDate?: string;
+    customText: string;
+  } | null>(null);
+
+  const [favoritePresets, setFavoritePresets] = useState<CertificatePreset[]>(() => {
+    try {
+      const saved = localStorage.getItem("church_certificate_presets_cache");
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [newPresetName, setNewPresetName] = useState<string>("");
+
+  const [historyItems, setHistoryItems] = useState<CertificateHistoryItem[]>(() => {
+    try {
+      const saved = localStorage.getItem("church_certificate_history_cache");
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [historySearch, setHistorySearch] = useState<string>("");
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const headerLogoInputRef = useRef<HTMLInputElement>(null);
   const pastorSigInputRef = useRef<HTMLInputElement>(null);
   const secSigInputRef = useRef<HTMLInputElement>(null);
+  const previewViewportRef = useRef<HTMLDivElement>(null);
+  const [previewScale, setPreviewScale] = useState<number>(0.65);
+
+  // Escala automática do preview A4 para caber por inteiro na visualização sem cortes
+  useEffect(() => {
+    if (!isOpen) return;
+    const CERT_W_PX = 1122.52; // 297mm @ 96dpi
+    const CERT_H_PX = 793.7;   // 210mm @ 96dpi
+
+    const updateScale = () => {
+      const el = previewViewportRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const availW = Math.max(240, rect.width - 16);
+      const availH = Math.max(180, rect.height - 16);
+      const fit = Math.min(availW / CERT_W_PX, availH / CERT_H_PX, 1);
+      setPreviewScale(Math.max(0.25, Number(fit.toFixed(3))));
+    };
+
+    updateScale();
+    const raf = requestAnimationFrame(updateScale);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateScale) : null;
+    const attachObserver = () => {
+      if (observer && previewViewportRef.current) {
+        observer.observe(previewViewportRef.current);
+      }
+      updateScale();
+    };
+    attachObserver();
+    const timer = setTimeout(attachObserver, 60);
+    window.addEventListener("resize", updateScale);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+      observer?.disconnect();
+      window.removeEventListener("resize", updateScale);
+    };
+  }, [isOpen]);
 
   // Synchronize Signatures & Church Header from Parameters when modal opens or props/leadership changes
   useEffect(() => {
     if (!isOpen) return;
 
-    // Load Church Header Info from Parameters / Leadership
-    const cName = churchData?.nome || leadership.church.name || "IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO";
-    const cBranch = activeBranchName ? `${activeBranchName} • MINISTÉRIO NACIONAL OBPC` : `${leadership.church.cidade || "2ª Congregação"} • MINISTÉRIO NACIONAL OBPC`;
+    let globalRaw: any = {};
+    try {
+      const savedGlobal = localStorage.getItem("churchConfig");
+      if (savedGlobal) globalRaw = JSON.parse(savedGlobal);
+    } catch {}
+
+    const activeBranchObj = branches.find(b => b.id === currentBranch);
+    const branchLabel = (activeBranchObj?.name || activeBranchName || "").trim();
+    const rawNome = (resolvedReportConfig?.nome || churchData?.nome || leadership.church.name || "").trim();
+    const globalNome = (globalRaw?.nome || "").trim();
+    const cName =
+      rawNome && rawNome.toLowerCase() !== branchLabel.toLowerCase()
+        ? rawNome
+        : globalNome && globalNome.toLowerCase() !== branchLabel.toLowerCase()
+        ? globalNome
+        : rawNome || "Igreja Evangélica Pentecostal O Brasil para Cristo";
+
+    const cBranch = branchLabel && branchLabel.toLowerCase() !== cName.toLowerCase() && branchLabel.toLowerCase() !== "all"
+      ? branchLabel
+      : "";
+
     setChurchHeaderName(cName);
     setChurchHeaderBranch(cBranch);
+    setChurchCnpj(resolvedReportConfig?.cnpj || churchData?.cnpj || globalRaw?.cnpj || "");
+    setChurchAddress(resolvedReportConfig?.endereco || churchData?.endereco || globalRaw?.endereco || "");
+    setChurchBairro(resolvedReportConfig?.bairro || churchData?.bairro || globalRaw?.bairro || "");
+    const resolvedCity = resolvedReportConfig?.cidade || churchData?.cidade || globalRaw?.cidade || "";
+    const resolvedUf = resolvedReportConfig?.uf || churchData?.uf || globalRaw?.uf || "";
+    const fullCity = resolvedCity && resolvedUf && !resolvedCity.includes("/") && !resolvedCity.includes("-")
+      ? `${resolvedCity} - ${resolvedUf}`
+      : resolvedCity;
+    setChurchCity(fullCity);
+    if (fullCity) {
+      setEventLocation(prev => (!prev || prev === "Sede da Igreja OBPC" ? fullCity : prev));
+    }
 
     // Load Pastor Info & Signature from Parameters
-    const pName = responsiblePastorName || churchData?.pastorName || churchData?.pastorTitular || leadership.pastor.name || "Pr. Presidente";
-    const pSig = churchData?.pastorSignatureUrl || churchData?.pastorSignatureDataUrl || churchData?.pastorSignature || leadership.pastor.signatureUrl || "";
+    const pName = responsiblePastorName || resolvedReportConfig?.pastorTitular || churchData?.pastorName || churchData?.pastorTitular || leadership.pastor.name || "Pastor Presidente";
+    const pSig = resolvedReportConfig?.pastorSignatureUrl || churchData?.pastorSignatureUrl || churchData?.pastorSignatureDataUrl || churchData?.pastorSignature || leadership.pastor.signatureUrl || "";
     setPastorName(pName);
     setPastorSignatureUrl(pSig);
 
     // Load Secretary Info & Signature from Parameters
-    const sName = secretaryName || churchData?.secretaryName || churchData?.secretario1 || leadership.secretaria.name || "Secretaria Geral";
-    const sSig = churchData?.secretarySignatureUrl || churchData?.secretarySignatureDataUrl || churchData?.secretario1SignatureUrl || leadership.secretaria.signatureUrl || "";
+    const sName = secretaryName || resolvedReportConfig?.secretario1 || churchData?.secretaryName || churchData?.secretario1 || leadership.secretaria.name || "Secretaria Geral";
+    const sSig = resolvedReportConfig?.secretario1SignatureUrl || churchData?.secretarySignatureUrl || churchData?.secretarySignatureDataUrl || churchData?.secretario1SignatureUrl || leadership.secretaria.signatureUrl || "";
     setSecName(sName);
     setSecSignatureUrl(sSig);
-  }, [isOpen, churchData, activeBranchName, responsiblePastorName, secretaryName, leadership]);
+  }, [isOpen, churchData, activeBranchName, responsiblePastorName, secretaryName, leadership, resolvedReportConfig, branches, currentBranch]);
 
-  // Auto-fill form when selecting a member from the dropdown
+  // Sincroniza Histórico de Certificados Emitidos e Modelos Favoritos no Firestore
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const unsubHistory = onSnapshot(
+      collection(db, "certificate_history"),
+      (snapshot: any) => {
+        const list: CertificateHistoryItem[] = [];
+        snapshot.forEach((docSnap: any) => {
+          const data = docSnap.data();
+          if (!data.branchId || !currentBranch || data.branchId === currentBranch) {
+            list.push({ id: docSnap.id, ...data } as CertificateHistoryItem);
+          }
+        });
+        list.sort((a, b) => (b.issuedAt || "").localeCompare(a.issuedAt || ""));
+        setHistoryItems(list);
+        try {
+          localStorage.setItem("church_certificate_history_cache", JSON.stringify(list.slice(0, 80)));
+        } catch {}
+      },
+      (err: unknown) => {
+        logFirestoreError(err, OperationType.LIST, "certificate_history");
+      }
+    );
+
+    const unsubPresets = onSnapshot(
+      collection(db, "certificate_presets"),
+      (snapshot: any) => {
+        const list: CertificatePreset[] = [];
+        snapshot.forEach((docSnap: any) => {
+          const data = docSnap.data();
+          if (!data.branchId || !currentBranch || data.branchId === currentBranch) {
+            list.push({ id: docSnap.id, ...data } as CertificatePreset);
+          }
+        });
+        list.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+        setFavoritePresets(list);
+        try {
+          localStorage.setItem("church_certificate_presets_cache", JSON.stringify(list));
+        } catch {}
+      },
+      (err: unknown) => {
+        logFirestoreError(err, OperationType.LIST, "certificate_presets");
+      }
+    );
+
+    return () => {
+      unsubHistory();
+      unsubPresets();
+    };
+  }, [isOpen, currentBranch]);
+
+  // Atualiza automaticamente o texto do corpo com as datas corretas sempre que mudar tipo, data, cargo ou curso (a menos que o usuário tenha editado manualmente)
+  useEffect(() => {
+    if (!hasManualBodyEdit) {
+      setCustomText(buildDefaultBodyText(docType, eventDate, candidateBirthDate, candidateRole, courseName, courseHours));
+    }
+  }, [docType, eventDate, candidateBirthDate, candidateRole, courseName, courseHours, hasManualBodyEdit]);
+
+  // Persiste configurações de imagem por modelo sempre que alteradas em custom_img
+  useEffect(() => {
+    if (bgType !== "custom_img" || !customBgImageUrl) return;
+    setCustomBgByType((prev) => {
+      const next: Partial<Record<DocType, PerModelBgConfig>> = {
+        ...prev,
+        [docType]: {
+          url: customBgImageUrl,
+          modelId: activeBgModelId || undefined,
+          fit: bgImageFit,
+          scale: customBgScale,
+          opacity: customBgOpacity,
+          colorMode: customBgColorMode,
+          colorHex: customBgColorHex,
+        },
+      };
+      try {
+        localStorage.setItem("church_certificate_bg_by_type", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, [bgType, customBgImageUrl, activeBgModelId, bgImageFit, customBgScale, customBgOpacity, customBgColorMode, customBgColorHex, docType]);
+
+  // Auto-fill form when selecting a member from the dropdown (somente o nome, sem cargo)
   const handleSelectMember = (memberId: string) => {
     setSelectedMemberId(memberId);
     if (memberId === "none") return;
     const found = members.find(m => m.id === memberId);
     if (found) {
-      setCandidateName(found.name.toUpperCase());
-      if (found.role) setCandidateRole(found.role);
-      if (found.baptismDate) setEventDate(found.baptismDate);
-      if (found.birthDate) setCandidateBirthDate(found.birthDate);
-      if (found.parents) {
-        const parts = found.parents.split("/");
-        if (parts[0]) setFatherName(parts[0].trim());
-        if (parts[1]) setMotherName(parts[1].trim());
+      setCandidateName(found.name);
+      if (docType !== "consagracao") {
+        setCandidateRole("");
       }
+      const memberSpouse = found.spouseName || found.conjuge || "";
+      if (docType === "casamento" && memberSpouse) {
+        setSpouseName(memberSpouse);
+      }
+      const rawBaptismIso = normalizeToIsoDate(found.baptismDate || found.dataBatismo);
+      const rawMemberSinceIso = normalizeToIsoDate(found.membroDesde);
+      const rawBirthIso = normalizeToIsoDate(found.birthDate || found.dataNascimento);
+
+      const nextEventDate =
+        docType === "batismo" && rawBaptismIso
+          ? rawBaptismIso
+          : docType === "membrasia" && rawMemberSinceIso
+          ? rawMemberSinceIso
+          : eventDate;
+      const nextBirthDate = rawBirthIso || candidateBirthDate;
+      if (nextEventDate !== eventDate) setEventDate(nextEventDate);
+      if (rawBirthIso) setCandidateBirthDate(rawBirthIso);
+
+      const { father, mother } = extractParentNames(found);
+      if (father) setFatherName(father);
+      if (mother) setMotherName(mother);
+
+      setHasManualBodyEdit(false);
+      setCustomText(buildDefaultBodyText(docType, nextEventDate, nextBirthDate, docType === "consagracao" ? candidateRole : "", courseName, courseHours));
       toast.success(`Dados de ${found.name} carregados no certificado!`);
     }
   };
@@ -255,37 +806,84 @@ export function CertificadosCartasOficiaisModal({
   const handleDocTypeChange = (type: DocType) => {
     setDocType(type);
     setOrientation("landscape");
+    setHasManualBodyEdit(false);
+
+    const nextRole = type === "consagracao" ? (candidateRole || "Diácono") : "";
+    if (type === "consagracao" && !candidateRole) {
+      setCandidateRole("Diácono");
+    } else if (type !== "consagracao") {
+      setCandidateRole("");
+    }
+
+    setCustomText(buildDefaultBodyText(type, eventDate, candidateBirthDate, nextRole, courseName, courseHours));
+
     if (type === "batismo") {
       setCustomTitle("CERTIFICADO DE BATISMO NAS ÁGUAS");
       setIntroPhrase("Certificamos que o(a) amado(a) irmão(ã)");
       setCustomVerse("\"Quem crer e for batizado será salvo.\" - Marcos 16:16");
-      setCustomText("Atestamos para os devidos fins que o(a) irmão(ã) acima nominado(a) foi devidamente batizado(a) nas águas por imersão, conforme o mandamento do Nosso Senhor Jesus Cristo, passando a integrar como membro ativo desta igreja.");
       setColorTitle("#92400E");
       setColorName("#78350F");
       setColorAccentBorder("#D97706");
-      setBgType("pergaminho");
     } else if (type === "apresentacao") {
       setCustomTitle("CERTIFICADO DE APRESENTAÇÃO DE CRIANÇA");
       setIntroPhrase("Com grande alegria e gratidão a Deus, certificamos que a criança");
       setCustomVerse("\"Por este menino orava eu; e o Senhor ouviu a minha oração.\" - 1 Samuel 1:27");
-      setCustomText("Certificamos que a criança acima nominada foi apresentada ao Senhor Jesus Cristo em culto solene de gratidão, recebendo a oração da igreja e a bênção eclesiástica pastoral.");
       setColorTitle("#92400E");
       setColorName("#B45309");
       setColorAccentBorder("#F59E0B");
-      setBgType("marfim");
     } else if (type === "membrasia") {
       setCustomTitle("CERTIFICADO DE MEMBRASIA & COMUNHÃO");
-      setIntroPhrase("Atestamos com jubilo que o(a) estimado(a) irmão(ã)");
+      setIntroPhrase("Atestamos com júbilo que o(a) estimado(a) irmão(ã)");
       setCustomVerse("\"Assim que já não sois estrangeiros, mas concidadãos dos santos, e da família de Deus.\" - Efésios 2:19");
-      setCustomText("Certificamos que o(a) irmão(ã) acima nominado(a) encontra-se devidamente matriculado(a) nos registros da Secretaria Geral desta igreja, estando em plena comunhão espiritual, ética e doutrinária.");
       setColorTitle("#1E40AF");
       setColorName("#1E3A8A");
       setColorAccentBorder("#2563EB");
-      setBgType("pergaminho");
+    } else if (type === "consagracao") {
+      setCustomTitle("CERTIFICADO DE CONSAGRAÇÃO MINISTERIAL");
+      setIntroPhrase("Comissionamos e certificamos que o(a) amado(a) servo(a) de Deus");
+      setCustomVerse("\"Procura apresentar-te a Deus aprovado, como obreiro que não tem de que se envergonhar.\" - 2 Timóteo 2:15");
+      setColorTitle("#78350F");
+      setColorName("#92400E");
+      setColorAccentBorder("#B45309");
+    } else if (type === "casamento") {
+      setCustomTitle("CERTIFICADO DE BÊNÇÃO MATRIMONIAL");
+      setIntroPhrase("Com grande alegria diante de Deus e das testemunhas, certificamos que");
+      setCustomVerse("\"Assim não são mais dois, mas uma só carne. Portanto, o que Deus ajuntou não o separe o homem.\" - Mateus 19:6");
+      setColorTitle("#831843");
+      setColorName("#9F1239");
+      setColorAccentBorder("#BE185D");
+    } else if (type === "curso") {
+      setCustomTitle("CERTIFICADO DE CONCLUSÃO DE DISCIPULADO");
+      setIntroPhrase("Conferimos com louvor o presente certificado ao(à) aluno(a)");
+      setCustomVerse("\"Lâmpada para os meus pés é tua palavra, e luz para o meu caminho.\" - Salmo 119:105");
+      setColorTitle("#065F46");
+      setColorName("#047857");
+      setColorAccentBorder("#059669");
+    }
+
+    // Carrega imagem de fundo personalizada vinculada a este modelo (se houver)
+    const modelBg = customBgByType[type];
+    if (modelBg?.url) {
+      setCustomBgImageUrl(modelBg.url);
+      setActiveBgModelId(modelBg.modelId || null);
+      setBgImageFit(modelBg.fit);
+      setCustomBgScale(modelBg.scale);
+      setCustomBgOpacity(modelBg.opacity);
+      setCustomBgColorMode(modelBg.colorMode);
+      setCustomBgColorHex(modelBg.colorHex);
+      setBgType("custom_img");
+    } else if (bgType === "custom_img") {
+      if (type === "apresentacao" || type === "casamento") setBgType("marfim");
+      else if (type === "curso") setBgType("white");
+      else setBgType("pergaminho");
+    } else {
+      if (type === "apresentacao" || type === "casamento") setBgType("marfim");
+      else if (type === "curso") setBgType("white");
+      else setBgType("pergaminho");
     }
   };
 
-  // Background Styling Resolver
+  // Background Styling Resolver (custom_img é renderizado em camada dedicada com tamanho, opacidade e coloração)
   const getBackgroundStyle = (): React.CSSProperties => {
     switch (bgType) {
       case "white":
@@ -318,36 +916,73 @@ export function CertificadosCartasOficiaisModal({
           background: "linear-gradient(135deg, #ECFDF5 0%, #D1FAE5 50%, #A7F3D0 100%)"
         };
       case "custom_img":
-        return customBgImageUrl
-          ? {
-              backgroundImage: `url(${customBgImageUrl})`,
-              backgroundSize: bgImageFit === "cover" ? "cover" : bgImageFit === "contain" ? "contain" : "100% 100%",
-              backgroundPosition: "center",
-              backgroundRepeat: "no-repeat"
-            }
-          : { backgroundColor: "#FFFFFF" };
+        return { backgroundColor: "#FFFFFF" };
     }
   };
 
-  // Upload and Save Custom Background Models
+  const buildColorTintMatrix = (hex: string) => {
+    const clean = hex.replace("#", "").trim();
+    const full = clean.length === 3 ? clean.split("").map(c => c + c).join("") : clean.padEnd(6, "0");
+    const r = (parseInt(full.slice(0, 2), 16) || 0) / 255;
+    const g = (parseInt(full.slice(2, 4), 16) || 0) / 255;
+    const b = (parseInt(full.slice(4, 6), 16) || 0) / 255;
+    const lr = 0.2126;
+    const lg = 0.7152;
+    const lb = 0.0722;
+    return [
+      ((1 - r) * lr).toFixed(4), ((1 - r) * lg).toFixed(4), ((1 - r) * lb).toFixed(4), "0", r.toFixed(4),
+      ((1 - g) * lr).toFixed(4), ((1 - g) * lg).toFixed(4), ((1 - g) * lb).toFixed(4), "0", g.toFixed(4),
+      ((1 - b) * lr).toFixed(4), ((1 - b) * lg).toFixed(4), ((1 - b) * lb).toFixed(4), "0", b.toFixed(4),
+      "0", "0", "0", "1", "0",
+    ].join(" ");
+  };
+
+  const resolveImageColorFilter = (
+    mode: "original" | "grayscale" | "sepia" | "gold" | "blue" | "wine" | "emerald" | "custom",
+    svgFilterId: string
+  ): string | undefined => {
+    switch (mode) {
+      case "grayscale":
+        return "grayscale(100%)";
+      case "sepia":
+        return "sepia(100%)";
+      case "gold":
+        return "sepia(100%) saturate(260%) hue-rotate(8deg) brightness(95%)";
+      case "blue":
+        return "sepia(100%) saturate(300%) hue-rotate(185deg) brightness(90%)";
+      case "wine":
+        return "sepia(100%) saturate(280%) hue-rotate(305deg) brightness(82%)";
+      case "emerald":
+        return "sepia(100%) saturate(260%) hue-rotate(100deg) brightness(88%)";
+      case "custom":
+        return `url(#${svgFilterId})`;
+      case "original":
+      default:
+        return undefined;
+    }
+  };
+
+  // Upload and Save Custom Background Models (vincula automaticamente ao modelo selecionado)
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 8 * 1024 * 1024) {
         toast.error("Imagem muito grande! Selecione um arquivo menor que 8MB.");
+        e.target.value = "";
         return;
       }
       const reader = new FileReader();
       reader.onload = (event) => {
         if (event.target?.result) {
           const urlStr = event.target.result as string;
+          const modelId = `bg_model_${Date.now()}`;
           setCustomBgImageUrl(urlStr);
+          setActiveBgModelId(modelId);
           setBgType("custom_img");
 
-          // Save to models gallery
           const modelName = file.name.replace(/\.[^/.]+$/, "") || `Modelo Fundo ${savedBgModels.length + 1}`;
           const newModel: CustomBgModel = {
-            id: `bg_model_${Date.now()}`,
+            id: modelId,
             name: modelName,
             url: urlStr,
             createdAt: new Date().toLocaleDateString("pt-BR")
@@ -361,27 +996,471 @@ export function CertificadosCartasOficiaisModal({
             console.warn("Storage quota limit reached for bg models gallery:", err);
           }
 
-          toast.success("Modelo de fundo adicionado à galeria e aplicado com sucesso!");
+          toast.success(`Imagem adicionada e aplicada ao modelo "${DOC_TYPE_LABELS[docType]}"!`);
         }
       };
       reader.readAsDataURL(file);
     }
+    e.target.value = "";
   };
 
   const handleSelectBgModel = (model: CustomBgModel) => {
     setCustomBgImageUrl(model.url);
+    setActiveBgModelId(model.id);
     setBgType("custom_img");
-    toast.success(`Modelo "${model.name}" aplicado no certificado!`);
+    toast.success(`Fundo "${model.name}" aplicado em ${DOC_TYPE_LABELS[docType]}!`);
+  };
+
+  const handleSelectTextureBg = (textureBg: Exclude<CertificateStyleSnapshot["bgType"], "custom_img">) => {
+    setBgType(textureBg);
+    setCustomBgByType((prev) => {
+      if (!prev[docType]) return prev;
+      const next = { ...prev };
+      delete next[docType];
+      try {
+        localStorage.setItem("church_certificate_bg_by_type", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const handleApplyBgToAllModels = () => {
+    if (!customBgImageUrl) {
+      toast.error("Faça upload ou selecione uma imagem de fundo primeiro.");
+      return;
+    }
+    const allTypes: DocType[] = ["batismo", "apresentacao", "membrasia", "consagracao", "casamento", "curso"];
+    const next: Partial<Record<DocType, PerModelBgConfig>> = {};
+    allTypes.forEach((t) => {
+      next[t] = {
+        url: customBgImageUrl,
+        modelId: activeBgModelId || undefined,
+        fit: bgImageFit,
+        scale: customBgScale,
+        opacity: customBgOpacity,
+        colorMode: customBgColorMode,
+        colorHex: customBgColorHex,
+      };
+    });
+    setCustomBgByType(next);
+    try {
+      localStorage.setItem("church_certificate_bg_by_type", JSON.stringify(next));
+    } catch {}
+    toast.success("Imagem de fundo aplicada a todos os 6 modelos de certificado!");
   };
 
   const handleDeleteBgModel = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     const updated = savedBgModels.filter(m => m.id !== id);
     setSavedBgModels(updated);
+    if (activeBgModelId === id) {
+      setActiveBgModelId(null);
+    }
     try {
       localStorage.setItem("church_certificate_bg_models", JSON.stringify(updated));
     } catch {}
     toast.success("Modelo de fundo removido.");
+  };
+
+  // Snapshot completo de fontes, cores, fundo, bordas e selo
+  const buildStyleSnapshot = (): CertificateStyleSnapshot => ({
+    headerLayout,
+    fontFamilyTitle,
+    fontFamilyName,
+    fontFamilyBody,
+    fontSizeHeader,
+    fontSizeTitle,
+    fontSizeIntro,
+    fontSizeName,
+    fontSizeBody,
+    fontSizeDetails,
+    fontSizeSignatures,
+    colorTitle,
+    colorName,
+    colorBody,
+    colorAccentBorder,
+    textEffect,
+    bgType,
+    bgImageFit,
+    bgModelId: activeBgModelId ?? null,
+    customBgInlineUrl:
+      bgType === "custom_img" && !activeBgModelId && customBgImageUrl && customBgImageUrl.length < 250000
+        ? customBgImageUrl
+        : undefined,
+    customBgScale,
+    customBgOpacity,
+    customBgColorMode,
+    customBgColorHex,
+    headerLogoSize,
+    headerLogoColorMode,
+    headerLogoColorHex,
+    borderPattern,
+    sealType,
+    showWatermark,
+    watermarkOpacity,
+    watermarkScale,
+    includeDigitalSignatures,
+  });
+
+  const applyStyleSnapshot = (style?: CertificateStyleSnapshot) => {
+    if (!style) return;
+    setHeaderLayout(style.headerLayout || "center");
+    setFontFamilyTitle(style.fontFamilyTitle || "'Cinzel', serif");
+    setFontFamilyName(style.fontFamilyName || "'Great Vibes', cursive");
+    setFontFamilyBody(style.fontFamilyBody || "'Times New Roman', Times, serif");
+    setFontSizeHeader(style.fontSizeHeader || 13);
+    setFontSizeTitle(style.fontSizeTitle || 28);
+    setFontSizeIntro(style.fontSizeIntro || 14);
+    setFontSizeName(style.fontSizeName || 36);
+    setFontSizeBody(style.fontSizeBody || 15);
+    setFontSizeDetails(style.fontSizeDetails || 12);
+    setFontSizeSignatures(style.fontSizeSignatures || 11);
+    setColorTitle(style.colorTitle || "#92400E");
+    setColorName(style.colorName || "#78350F");
+    setColorBody(style.colorBody || "#1F2937");
+    setColorAccentBorder(style.colorAccentBorder || "#D97706");
+    setTextEffect(style.textEffect || "shadow");
+    setBgImageFit(style.bgImageFit || "contain");
+    setCustomBgScale(style.customBgScale ?? 85);
+    setCustomBgOpacity(style.customBgOpacity ?? 0.22);
+    setCustomBgColorMode(style.customBgColorMode || "original");
+    setCustomBgColorHex(style.customBgColorHex || "#92400E");
+    setHeaderLogoSize(style.headerLogoSize ?? 60);
+    setHeaderLogoColorMode(style.headerLogoColorMode || "original");
+    setHeaderLogoColorHex(style.headerLogoColorHex || "#92400E");
+    setBorderPattern(style.borderPattern || "gold_double");
+    setSealType(style.sealType || "none");
+    setShowWatermark(style.showWatermark ?? true);
+    setWatermarkOpacity(style.watermarkOpacity ?? 0.05);
+    setWatermarkScale(style.watermarkScale ?? 100);
+    setIncludeDigitalSignatures(style.includeDigitalSignatures ?? true);
+
+    if (style.bgType === "custom_img") {
+      const foundModel = style.bgModelId ? savedBgModels.find(m => m.id === style.bgModelId) : undefined;
+      const resolvedUrl = foundModel?.url || style.customBgInlineUrl || customBgImageUrl;
+      if (resolvedUrl) {
+        setCustomBgImageUrl(resolvedUrl);
+        setActiveBgModelId(foundModel?.id || style.bgModelId || null);
+        setBgType("custom_img");
+      } else {
+        setBgType("pergaminho");
+      }
+    } else {
+      setBgType(style.bgType || "pergaminho");
+    }
+  };
+
+  // Remove propriedades undefined antes de gravar no Firestore
+  const stripUndefinedDeep = (obj: any): any => {
+    if (Array.isArray(obj)) return obj.map(stripUndefinedDeep);
+    if (obj && typeof obj === "object") {
+      const clean: Record<string, any> = {};
+      Object.entries(obj).forEach(([k, v]) => {
+        if (v !== undefined) {
+          clean[k] = stripUndefinedDeep(v);
+        }
+      });
+      return clean;
+    }
+    return obj;
+  };
+
+  const recordCertificateHistory = async (
+    actionType: "pdf" | "print" | "png" | "lote",
+    override?: {
+      candidateName: string;
+      spouseName?: string;
+      candidateRole?: string;
+      fatherName?: string;
+      motherName?: string;
+      candidateBirthDate?: string;
+      customText: string;
+    }
+  ) => {
+    const cName = (override ? override.candidateName : candidateName).trim();
+    if (!cName) return;
+    const payload = stripUndefinedDeep({
+      docType,
+      customTitle,
+      introPhrase,
+      candidateName: cName,
+      spouseName: docType === "casamento" ? (override ? override.spouseName : spouseName) || "" : "",
+      candidateRole: override ? override.candidateRole || "" : candidateRole || "",
+      fatherName: docType === "apresentacao" ? (override ? override.fatherName : fatherName) || "" : "",
+      motherName: docType === "apresentacao" ? (override ? override.motherName : motherName) || "" : "",
+      courseName: docType === "curso" ? courseName || "" : "",
+      courseHours: docType === "curso" ? courseHours || "" : "",
+      eventDate,
+      candidateBirthDate: override ? override.candidateBirthDate || "" : candidateBirthDate || "",
+      celebrantPastor: celebrantPastor || "",
+      customVerse: customVerse || "",
+      customText: override ? override.customText : customText,
+      churchHeaderName: churchHeaderName || "",
+      churchHeaderBranch: churchHeaderBranch || "",
+      churchCnpj: churchCnpj || "",
+      churchAddress: churchAddress || "",
+      churchBairro: churchBairro || "",
+      churchCity: churchCity || "",
+      pastorName: pastorName || "",
+      pastorTitle: pastorTitle || "",
+      secName: secName || "",
+      secTitle: secTitle || "",
+      branchId: currentBranch || "",
+      actionType,
+      issuedAt: new Date().toISOString(),
+      issuedBy: auth.currentUser?.email || auth.currentUser?.uid || "Secretaria",
+      styleSnapshot: buildStyleSnapshot(),
+    });
+
+    try {
+      await addDoc(collection(db, "certificate_history"), payload);
+    } catch (err) {
+      logFirestoreError(err, OperationType.CREATE, "certificate_history");
+    }
+  };
+
+  const handleSaveFavoritePreset = async () => {
+    const trimmed = newPresetName.trim();
+    if (!trimmed) {
+      toast.error("Informe um nome para salvar o modelo favorito.");
+      return;
+    }
+    const payload = stripUndefinedDeep({
+      name: trimmed,
+      docType,
+      branchId: currentBranch || "",
+      createdAt: new Date().toISOString(),
+      style: buildStyleSnapshot(),
+    });
+    try {
+      await addDoc(collection(db, "certificate_presets"), payload);
+      setNewPresetName("");
+      toast.success(`Estilo favorito "${trimmed}" salvo!`);
+    } catch (err) {
+      logFirestoreError(err, OperationType.CREATE, "certificate_presets");
+      toast.error("Não foi possível salvar o estilo favorito.");
+    }
+  };
+
+  const handleApplyFavoritePreset = (preset: CertificatePreset) => {
+    applyStyleSnapshot(preset.style);
+    toast.success(`Estilo favorito "${preset.name}" aplicado!`);
+  };
+
+  const handleDeleteFavoritePreset = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, "certificate_presets", id));
+      toast.success("Estilo favorito excluído.");
+    } catch (err) {
+      logFirestoreError(err, OperationType.DELETE, `certificate_presets/${id}`);
+      toast.error("Erro ao excluir estilo favorito.");
+    }
+  };
+
+  const handleRestoreFromHistory = (item: CertificateHistoryItem) => {
+    setDocType(item.docType);
+    setCustomTitle(item.customTitle);
+    setIntroPhrase(item.introPhrase);
+    setCandidateName(item.candidateName);
+    setSpouseName(item.spouseName || "");
+    setCandidateRole(item.candidateRole || "");
+    setFatherName(item.fatherName || "");
+    setMotherName(item.motherName || "");
+    if (item.courseName !== undefined) setCourseName(item.courseName);
+    if (item.courseHours !== undefined) setCourseHours(item.courseHours);
+    setEventDate(item.eventDate || initialEventDate);
+    setCandidateBirthDate(item.candidateBirthDate || "");
+    setCelebrantPastor(item.celebrantPastor || "");
+    setCustomVerse(item.customVerse || "");
+    setHasManualBodyEdit(true);
+    setCustomText(item.customText);
+    if (item.churchHeaderName) setChurchHeaderName(item.churchHeaderName);
+    if (item.churchHeaderBranch !== undefined) setChurchHeaderBranch(item.churchHeaderBranch);
+    if (item.churchCnpj !== undefined) setChurchCnpj(item.churchCnpj);
+    if (item.churchAddress !== undefined) setChurchAddress(item.churchAddress);
+    if (item.churchBairro !== undefined) setChurchBairro(item.churchBairro);
+    if (item.churchCity !== undefined) setChurchCity(item.churchCity);
+    if (item.pastorName) setPastorName(item.pastorName);
+    if (item.pastorTitle) setPastorTitle(item.pastorTitle);
+    if (item.secName) setSecName(item.secName);
+    if (item.secTitle) setSecTitle(item.secTitle);
+    if (item.styleSnapshot) {
+      applyStyleSnapshot(item.styleSnapshot);
+    }
+    setActiveLeftTab("conteudo");
+    toast.success(`2ª via de "${item.candidateName}" carregada! Clique em Imprimir A4 ou Baixar PDF.`);
+  };
+
+  const handleDeleteHistoryItem = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, "certificate_history", id));
+      toast.success("Registro removido do histórico.");
+    } catch (err) {
+      logFirestoreError(err, OperationType.DELETE, `certificate_history/${id}`);
+      toast.error("Erro ao remover registro.");
+    }
+  };
+
+  const captureCertificatePng = async (el: HTMLElement, pixelRatio: number = 2.5): Promise<string> => {
+    const parentEl = el.parentElement;
+    const prevParentTransform = parentEl ? parentEl.style.transform : "";
+    const prevElTransform = el.style.transform;
+
+    const imgs = Array.from(el.querySelectorAll("img"));
+    imgs.forEach((img) => {
+      const src = img.getAttribute("src") || "";
+      if (/^https?:\/\//i.test(src) && !img.hasAttribute("crossorigin")) {
+        img.setAttribute("crossorigin", "anonymous");
+      }
+    });
+
+    try {
+      if (parentEl) parentEl.style.transform = "none";
+      el.style.transform = "none";
+
+      const targetWidth = el.offsetWidth || 1123;
+      const targetHeight = el.offsetHeight || 794;
+      const baseOptions = {
+        quality: 1,
+        pixelRatio,
+        width: targetWidth,
+        height: targetHeight,
+        backgroundColor: "#ffffff",
+        cacheBust: false,
+      };
+
+      try {
+        return await toPng(el, baseOptions);
+      } catch (firstErr) {
+        console.warn("Captura toPng falhou na 1ª tentativa (tentando com skipFonts):", firstErr);
+        return await toPng(el, {
+          ...baseOptions,
+          skipFonts: true,
+        });
+      }
+    } finally {
+      el.style.transform = prevElTransform;
+      if (parentEl) parentEl.style.transform = prevParentTransform;
+    }
+  };
+
+  const handleGenerateBatchPdf = async () => {
+    const selectedMembers = members.filter(m => batchSelectedMemberIds.includes(m.id));
+    const manualEntries = batchManualLines
+      .split(/\r?\n/)
+      .map(s => s.trim())
+      .filter(Boolean);
+
+    type BatchEntry = {
+      candidateName: string;
+      spouseName?: string;
+      candidateRole?: string;
+      fatherName?: string;
+      motherName?: string;
+      candidateBirthDate?: string;
+      customText: string;
+    };
+
+    const entries: BatchEntry[] = [];
+
+    selectedMembers.forEach((m) => {
+      const mBaptismIso = normalizeToIsoDate(m.baptismDate || m.dataBatismo);
+      const mMemberSinceIso = normalizeToIsoDate(m.membroDesde);
+      const mEventDate =
+        docType === "batismo" && mBaptismIso
+          ? mBaptismIso
+          : docType === "membrasia" && mMemberSinceIso
+          ? mMemberSinceIso
+          : eventDate;
+      const mBirthDate = normalizeToIsoDate(m.birthDate || m.dataNascimento) || candidateBirthDate;
+      const mRole = docType === "consagracao" ? (candidateRole || m.role || "Obreiro(a)") : "";
+      const extracted = extractParentNames(m);
+      const mFather = docType === "apresentacao" ? (extracted.father || fatherName) : "";
+      const mMother = docType === "apresentacao" ? (extracted.mother || motherName) : "";
+      entries.push({
+        candidateName: m.name,
+        spouseName: docType === "casamento" ? (m.spouseName || m.conjuge || spouseName) : undefined,
+        candidateRole: mRole,
+        fatherName: mFather,
+        motherName: mMother,
+        candidateBirthDate: mBirthDate,
+        customText: buildDefaultBodyText(docType, mEventDate, mBirthDate, mRole, courseName, courseHours),
+      });
+    });
+
+    manualEntries.forEach((line) => {
+      let cName = line;
+      let sName = spouseName;
+      if (docType === "casamento" && (line.includes("&") || line.includes("/"))) {
+        const sep = line.includes("&") ? "&" : "/";
+        const parts = line.split(sep);
+        cName = parts[0]?.trim() || line;
+        sName = parts[1]?.trim() || spouseName;
+      }
+      const mRole = docType === "consagracao" ? candidateRole : "";
+      entries.push({
+        candidateName: cName,
+        spouseName: docType === "casamento" ? sName : undefined,
+        candidateRole: mRole,
+        fatherName,
+        motherName,
+        candidateBirthDate,
+        customText: buildDefaultBodyText(docType, eventDate, candidateBirthDate, mRole, courseName, courseHours),
+      });
+    });
+
+    if (entries.length === 0) {
+      toast.error("Selecione ao menos um membro ou digite nomes na lista de lote.");
+      return;
+    }
+
+    const el = document.getElementById("certificado-print-container");
+    if (!el) {
+      toast.error("Área de visualização do certificado não encontrada.");
+      return;
+    }
+
+    setBatchGenerating(true);
+    setBatchProgress({ current: 0, total: entries.length });
+    const toastId = toast.loading(`Gerando lote com ${entries.length} certificado(s) em A4 Paisagem...`);
+
+    try {
+      const pdf = new jsPDF({
+        orientation: "landscape",
+        unit: "mm",
+        format: "a4",
+      });
+
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        setBatchProgress({ current: i + 1, total: entries.length });
+        setBatchOverride(entry);
+
+        await new Promise((resolve) => setTimeout(resolve, 140));
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null))));
+
+        const dataUrl = await captureCertificatePng(el, 2.2);
+
+        if (i > 0) {
+          pdf.addPage("a4", "landscape");
+        }
+        pdf.addImage(dataUrl, "PNG", 0, 0, 297, 210, undefined, "FAST");
+      }
+
+      pdf.save(`CERTIFICADOS_LOTE_${docType.toUpperCase()}_${entries.length}x.pdf`);
+      toast.success(`PDF em lote gerado com ${entries.length} certificados (1 por página)!`, { id: toastId });
+
+      entries.forEach((entry) => {
+        void recordCertificateHistory("lote", entry);
+      });
+    } catch (err) {
+      console.error("Erro na geração em lote:", err);
+      toast.error("Erro ao gerar PDF em lote.", { id: toastId });
+    } finally {
+      setBatchOverride(null);
+      setBatchGenerating(false);
+      setBatchProgress(null);
+    }
   };
 
   // Upload custom signatures directly if requested
@@ -428,8 +1507,41 @@ export function CertificadosCartasOficiaisModal({
     }
   };
 
+  const handleHeaderLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      if (file.size > 5 * 1024 * 1024) {
+        toast.error("Logo muito grande! Selecione uma imagem menor que 5MB.");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        if (ev.target?.result) {
+          setCustomHeaderLogoUrl(ev.target.result as string);
+          toast.success("Logo personalizado aplicado no certificado!");
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const adjustAllFontSizes = (delta: number) => {
+    setFontSizeHeader(v => Math.min(26, Math.max(9, v + delta)));
+    setFontSizeTitle(v => Math.min(56, Math.max(16, v + delta * 2)));
+    setFontSizeIntro(v => Math.min(26, Math.max(10, v + delta)));
+    setFontSizeName(v => Math.min(72, Math.max(20, v + delta * 2)));
+    setFontSizeBody(v => Math.min(28, Math.max(10, v + delta)));
+    setFontSizeDetails(v => Math.min(22, Math.max(9, v + delta)));
+    setFontSizeSignatures(v => Math.min(20, Math.max(9, v + delta)));
+  };
+
   const churchName = churchHeaderName || "IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO";
-  const logoUrl = getRegisteredChurchLogo(currentBranch) || leadership.church.logoUrl || null;
+  const logoUrl = customHeaderLogoUrl || getRegisteredChurchLogo(currentBranch) || leadership.church.logoUrl || null;
+
+  const effectiveFilenameCandidate =
+    docType === "casamento" && spouseName.trim()
+      ? `${candidateName}_e_${spouseName}`
+      : candidateName;
 
   // Print Document A4 Paisagem (297 x 210 mm) - Resolução e enquadramento exatos
   const handlePrint = async () => {
@@ -441,12 +1553,8 @@ export function CertificadosCartasOficiaisModal({
         return;
       }
 
-      // Gera imagem nítida com alta densidade de pixels
-      const dataUrl = await toPng(el, {
-        quality: 1,
-        pixelRatio: 2.5,
-        backgroundColor: bgType === "white" ? "#ffffff" : undefined,
-      });
+      // Gera imagem nítida com alta densidade de pixels sem sofrer corte da escala de preview
+      const dataUrl = await captureCertificatePng(el, 2.5);
 
       // Cria iframe oculto isolado com estilização paisagem estrita
       const iframeId = "__certificate_isolated_print_frame__";
@@ -466,13 +1574,15 @@ export function CertificadosCartasOficiaisModal({
         throw new Error("Contexto de impressão não disponível.");
       }
 
+      const titleCandidate = docType === "casamento" && spouseName.trim() ? `${candidateName} & ${spouseName}` : candidateName;
+
       iDoc.open();
       iDoc.write(`
         <!DOCTYPE html>
         <html>
           <head>
             <meta charset="utf-8">
-            <title>${customTitle} - ${candidateName}</title>
+            <title>${customTitle} - ${titleCandidate}</title>
             <style>
               @page {
                 size: A4 landscape;
@@ -505,6 +1615,8 @@ export function CertificadosCartasOficiaisModal({
         </html>
       `);
       iDoc.close();
+
+      void recordCertificateHistory("print");
 
       const imgNode = iDoc.getElementById("cert-img-node") as HTMLImageElement;
       const doPrint = () => {
@@ -540,11 +1652,7 @@ export function CertificadosCartasOficiaisModal({
         toast.error("Certificado não encontrado.", { id: toastId });
         return;
       }
-      const dataUrl = await toPng(el, {
-        quality: 1,
-        pixelRatio: 3,
-        backgroundColor: bgType === "white" ? "#ffffff" : undefined,
-      });
+      const dataUrl = await captureCertificatePng(el, 3);
 
       const pdf = new jsPDF({
         orientation: "landscape",
@@ -553,7 +1661,8 @@ export function CertificadosCartasOficiaisModal({
       });
 
       pdf.addImage(dataUrl, "PNG", 0, 0, 297, 210, undefined, "FAST");
-      pdf.save(`CERTIFICADO_${docType.toUpperCase()}_${candidateName.replace(/\s+/g, "_")}.pdf`);
+      pdf.save(`CERTIFICADO_${docType.toUpperCase()}_${effectiveFilenameCandidate.replace(/\s+/g, "_")}.pdf`);
+      void recordCertificateHistory("pdf");
       toast.success("Certificado baixado em PDF A4 Paisagem com sucesso!", { id: toastId });
     } catch (e) {
       console.error("Erro ao gerar PDF:", e);
@@ -570,11 +1679,12 @@ export function CertificadosCartasOficiaisModal({
         toast.error("Elemento não encontrado.", { id: toastId });
         return;
       }
-      const dataUrl = await toPng(el, { quality: 1, pixelRatio: 3, backgroundColor: bgType === "white" ? "#ffffff" : undefined });
+      const dataUrl = await captureCertificatePng(el, 3);
       const a = document.createElement("a");
-      a.download = `${docType.toUpperCase()}_${candidateName.replace(/\s+/g, '_')}.png`;
+      a.download = `${docType.toUpperCase()}_${effectiveFilenameCandidate.replace(/\s+/g, '_')}.png`;
       a.href = dataUrl;
       a.click();
+      void recordCertificateHistory("png");
       toast.success("Imagem gerada e baixada com sucesso!", { id: toastId });
     } catch (e) {
       toast.error("Erro ao gerar imagem.", { id: toastId });
@@ -584,10 +1694,13 @@ export function CertificadosCartasOficiaisModal({
   const formatDateBR = (isoDateStr: string) => {
     if (!isoDateStr) return new Date().toLocaleDateString("pt-BR");
     try {
-      const [y, m, d] = isoDateStr.split("-");
-      if (y && m && d) {
+      const iso = normalizeToIsoDate(isoDateStr);
+      if (iso) {
+        const [y, m, d] = iso.split("-");
         const dateObj = new Date(Number(y), Number(m) - 1, Number(d));
-        return dateObj.toLocaleDateString("pt-BR", { day: "numeric", month: "long", year: "numeric" });
+        if (!isNaN(dateObj.getTime())) {
+          return dateObj.toLocaleDateString("pt-BR", { day: "numeric", month: "long", year: "numeric" });
+        }
       }
       return isoDateStr;
     } catch {
@@ -612,7 +1725,7 @@ export function CertificadosCartasOficiaisModal({
                 </Badge>
               </DialogTitle>
               <DialogDescription className="text-xs text-muted-foreground">
-                Certificados solenes de Batismo, Apresentação de Crianças e Membrasia com cabeçalho oficial e assinaturas diretas dos parâmetros.
+                Batismo, Apresentação, Membrasia, Consagração, Casamento e Curso com emissão em lote, favoritos e histórico de 2ª via.
               </DialogDescription>
             </div>
           </div>
@@ -624,46 +1737,76 @@ export function CertificadosCartasOficiaisModal({
           {/* PAINEL ESQUERDO COM ABAS DE EDICÃO (5 colunas) */}
           <div className="lg:col-span-5 flex flex-col space-y-3 pr-1 overflow-y-auto max-h-[78vh]">
             
-            {/* Seleção do Tipo de Certificado (Somente Certificados Solenes, sem cartas) */}
-            <div className="bg-white dark:bg-slate-800/80 p-2.5 rounded-xl border shadow-2xs">
-              <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 mb-1.5">
-                <Award className="w-3.5 h-3.5 text-amber-600" />
-                Certificado Solene:
-              </Label>
-              <div className="grid grid-cols-3 gap-1">
+            {/* Seleção do Tipo de Certificado (6 Modelos Solenes) */}
+            <div className="bg-white dark:bg-slate-800/80 p-2.5 rounded-xl border shadow-2xs space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                  <Award className="w-3.5 h-3.5 text-amber-600" />
+                  Modelo de Certificado Solene:
+                </Label>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="text-[10px] font-bold text-amber-700 dark:text-amber-300 hover:underline flex items-center gap-1"
+                  title={`Fazer upload de imagem de fundo para ${DOC_TYPE_LABELS[docType]}`}
+                >
+                  <Upload className="w-3 h-3" />
+                  Fundo p/ {DOC_TYPE_LABELS[docType].split(" ")[0]}
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
                 {[
                   { id: "batismo", label: "Batismo", icon: Droplet },
                   { id: "apresentacao", label: "Apresentação", icon: Baby },
-                  { id: "membrasia", label: "Membrasia", icon: Award }
-                ].map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleDocTypeChange(item.id as DocType)}
-                    className={`py-2 px-2 rounded-lg border text-left transition-all flex items-center gap-1.5 text-xs font-bold ${
-                      docType === item.id
-                        ? "bg-amber-500/15 border-amber-500 ring-2 ring-amber-500 text-amber-950 dark:text-amber-200"
-                        : "bg-background hover:bg-muted text-muted-foreground border-slate-200 dark:border-slate-700"
-                    }`}
-                  >
-                    <item.icon className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                ))}
+                  { id: "membrasia", label: "Membrasia", icon: Award },
+                  { id: "consagracao", label: "Consagração", icon: Shield },
+                  { id: "casamento", label: "Casamento", icon: Heart },
+                  { id: "curso", label: "Curso / Disc.", icon: GraduationCap },
+                ].map((item) => {
+                  const hasModelBg = Boolean(customBgByType[item.id as DocType]?.url);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleDocTypeChange(item.id as DocType)}
+                      className={`py-1.5 px-2 rounded-lg border text-left transition-all flex items-center justify-between gap-1 text-[11px] font-bold ${
+                        docType === item.id
+                          ? "bg-amber-500/15 border-amber-500 ring-2 ring-amber-500 text-amber-950 dark:text-amber-200"
+                          : "bg-background hover:bg-muted text-muted-foreground border-slate-200 dark:border-slate-700"
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <item.icon className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {hasModelBg && (
+                        <span title="Imagem personalizada vinculada a este modelo" className="shrink-0 flex items-center">
+                          <ImageIcon className="w-2.5 h-2.5 text-emerald-600" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             {/* ABAS ORGANIZADAS DE EDICÃO COMPLETA */}
-            <Tabs defaultValue="conteudo" className="w-full">
-              <TabsList className="grid grid-cols-3 h-9 bg-slate-200/80 dark:bg-slate-800 p-1 rounded-xl">
-                <TabsTrigger value="conteudo" className="text-[11px] font-bold flex items-center gap-1">
-                  <Feather className="w-3 h-3" /> Conteúdo
+            <Tabs value={activeLeftTab} onValueChange={setActiveLeftTab} className="w-full">
+              <TabsList className="grid grid-cols-5 h-9 bg-slate-200/80 dark:bg-slate-800 p-1 rounded-xl">
+                <TabsTrigger value="conteudo" className="text-[10.5px] font-bold flex items-center gap-1 px-1">
+                  <Feather className="w-3 h-3 shrink-0" /> <span className="truncate">Dados</span>
                 </TabsTrigger>
-                <TabsTrigger value="tipografia" className="text-[11px] font-bold flex items-center gap-1">
-                  <Type className="w-3 h-3" /> Fontes & Cores
+                <TabsTrigger value="tipografia" className="text-[10.5px] font-bold flex items-center gap-1 px-1">
+                  <Type className="w-3 h-3 shrink-0" /> <span className="truncate">Fontes</span>
                 </TabsTrigger>
-                <TabsTrigger value="estilo" className="text-[11px] font-bold flex items-center gap-1">
-                  <Palette className="w-3 h-3" /> Fundos & Bordas
+                <TabsTrigger value="estilo" className="text-[10.5px] font-bold flex items-center gap-1 px-1">
+                  <Palette className="w-3 h-3 shrink-0" /> <span className="truncate">Fundos</span>
+                </TabsTrigger>
+                <TabsTrigger value="lote" className="text-[10.5px] font-bold flex items-center gap-1 px-1">
+                  <Users className="w-3 h-3 shrink-0" /> <span className="truncate">Lote</span>
+                </TabsTrigger>
+                <TabsTrigger value="historico" className="text-[10.5px] font-bold flex items-center gap-1 px-1">
+                  <History className="w-3 h-3 shrink-0" /> <span className="truncate">Histórico</span>
                 </TabsTrigger>
               </TabsList>
 
@@ -718,13 +1861,13 @@ export function CertificadosCartasOficiaisModal({
                         </SelectContent>
                       </Select>
                       <p className="text-[9.5px] text-muted-foreground">
-                        Puxa automaticamente nome, cargo, data de batismo e filiação cadastrados.
+                        Puxa automaticamente os dados cadastrados para o certificado.
                       </p>
                     </div>
                   ) : (
                     <div className="p-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 text-[10.5px] text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-                      <span>Modo Digitação Livre ativado: preencha ou ajuste livremente o nome, datas e filiação abaixo.</span>
+                      <span>Modo Digitação Livre ativado: preencha ou ajuste livremente os dados abaixo.</span>
                     </div>
                   )}
                 </div>
@@ -736,21 +1879,10 @@ export function CertificadosCartasOficiaisModal({
                     Títulos & Cabeçalho Editáveis:
                   </Label>
 
-                  {/* Disposição do Cabeçalho (Logo à Esquerda vs Centralizado) */}
+                  {/* Disposição do Cabeçalho (Centralizado vs Logo à Esquerda) */}
                   <div className="space-y-1">
                     <Label className="text-[10px] text-muted-foreground font-semibold">Alinhamento do Cabeçalho:</Label>
                     <div className="grid grid-cols-2 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setHeaderLayout("left_logo")}
-                        className={`py-1.5 px-2 rounded text-xs font-bold border transition-all flex items-center gap-1.5 ${
-                          headerLayout === "left_logo"
-                            ? "bg-amber-600 text-white border-amber-700 shadow-2xs"
-                            : "bg-background hover:bg-muted text-slate-700 dark:text-slate-300"
-                        }`}
-                      >
-                        <AlignLeft className="w-3.5 h-3.5" /> Logo à Esquerda
-                      </button>
                       <button
                         type="button"
                         onClick={() => setHeaderLayout("center")}
@@ -761,6 +1893,17 @@ export function CertificadosCartasOficiaisModal({
                         }`}
                       >
                         <AlignCenter className="w-3.5 h-3.5" /> Centralizado
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setHeaderLayout("left_logo")}
+                        className={`py-1.5 px-2 rounded text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                          headerLayout === "left_logo"
+                            ? "bg-amber-600 text-white border-amber-700 shadow-2xs"
+                            : "bg-background hover:bg-muted text-slate-700 dark:text-slate-300"
+                        }`}
+                      >
+                        <AlignLeft className="w-3.5 h-3.5" /> Logo à Esquerda
                       </button>
                     </div>
                   </div>
@@ -783,12 +1926,54 @@ export function CertificadosCartasOficiaisModal({
                     />
                   </div>
 
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">Endereço:</Label>
+                      <Input
+                        value={churchAddress}
+                        onChange={(e) => setChurchAddress(e.target.value)}
+                        placeholder="Rua / Av., Nº"
+                        className="h-7 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">Bairro:</Label>
+                      <Input
+                        value={churchBairro}
+                        onChange={(e) => setChurchBairro(e.target.value)}
+                        placeholder="Bairro"
+                        className="h-7 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">Cidade / UF:</Label>
+                      <Input
+                        value={churchCity}
+                        onChange={(e) => setChurchCity(e.target.value)}
+                        placeholder="Cidade - UF"
+                        className="h-7 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">CNPJ:</Label>
+                      <Input
+                        value={churchCnpj}
+                        onChange={(e) => setChurchCnpj(e.target.value)}
+                        placeholder="00.000.000/0001-00"
+                        className="h-7 text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+
                   <div className="space-y-1">
                     <Label className="text-[10px] text-muted-foreground font-semibold">Título Principal do Certificado:</Label>
                     <Input
                       value={customTitle}
                       onChange={(e) => setCustomTitle(e.target.value)}
-                      className="h-8 text-xs font-black uppercase text-amber-900 dark:text-amber-200"
+                      className="h-8 text-xs font-black text-amber-900 dark:text-amber-200"
                     />
                   </div>
 
@@ -802,59 +1987,155 @@ export function CertificadosCartasOficiaisModal({
                   </div>
                 </div>
 
-                {/* Dados Principais do Candidato / Criança (Digitação Livre ou Editável) */}
+                {/* Dados Principais do Candidato / Criança / Casal / Obreiro / Aluno */}
                 <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2">
                   <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1 border-b pb-1">
                     <User className="w-3.5 h-3.5 text-amber-600" />
-                    Dados do Candidato / Criança (Edição Livre):
+                    {docType === "casamento"
+                      ? "Dados do Casal (Edição Livre):"
+                      : docType === "consagracao"
+                      ? "Dados do Consagrando(a) (Edição Livre):"
+                      : docType === "curso"
+                      ? "Dados do Aluno(a) & Curso (Edição Livre):"
+                      : "Dados do Candidato / Criança (Edição Livre):"}
                   </Label>
 
-                  <div className="space-y-1">
-                    <Label className="text-[10px] text-muted-foreground font-semibold">Nome Completo do Candidato(a):</Label>
-                    <Input
-                      value={candidateName}
-                      onChange={(e) => setCandidateName(e.target.value)}
-                      placeholder="Digite o nome completo da pessoa"
-                      className="h-8 text-xs font-bold uppercase"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <Label className="text-[10px] text-muted-foreground font-semibold">Cargo ou Condição Eclesiástica:</Label>
-                    <Input
-                      value={candidateRole}
-                      onChange={(e) => setCandidateRole(e.target.value)}
-                      className="h-7 text-xs"
-                      placeholder="Ex: Membro em Plena Comunhão"
-                    />
-                  </div>
-
-                  {/* Filiação (Pais) */}
-                  <div className="grid grid-cols-2 gap-2">
+                  {docType === "casamento" ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">1º Cônjuge / Noivo(a):</Label>
+                        <Input
+                          value={candidateName}
+                          onChange={(e) => setCandidateName(e.target.value)}
+                          placeholder="Nome do(a) 1º cônjuge"
+                          className="h-8 text-xs font-bold"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">2º Cônjuge / Noiva(o):</Label>
+                        <Input
+                          value={spouseName}
+                          onChange={(e) => setSpouseName(e.target.value)}
+                          placeholder="Nome do(a) 2º cônjuge"
+                          className="h-8 text-xs font-bold"
+                        />
+                      </div>
+                    </div>
+                  ) : (
                     <div className="space-y-1">
-                      <Label className="text-[10px] text-muted-foreground font-semibold">Nome do Pai:</Label>
+                      <Label className="text-[10px] text-muted-foreground font-semibold">
+                        {docType === "curso" ? "Nome Completo do Aluno(a):" : "Nome Completo do Candidato(a):"}
+                      </Label>
                       <Input
-                        value={fatherName}
-                        onChange={(e) => setFatherName(e.target.value)}
-                        placeholder="Nome do Pai"
-                        className="h-7 text-xs"
+                        value={candidateName}
+                        onChange={(e) => setCandidateName(e.target.value)}
+                        placeholder="Digite o nome completo da pessoa"
+                        className="h-8 text-xs font-bold"
                       />
                     </div>
-                    <div className="space-y-1">
-                      <Label className="text-[10px] text-muted-foreground font-semibold">Nome da Mãe:</Label>
+                  )}
+
+                  {docType === "consagracao" ? (
+                    <div className="space-y-1.5">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">Função / Cargo da Consagração:</Label>
                       <Input
-                        value={motherName}
-                        onChange={(e) => setMotherName(e.target.value)}
-                        placeholder="Nome da Mãe"
+                        value={candidateRole}
+                        onChange={(e) => setCandidateRole(e.target.value)}
+                        className="h-7 text-xs font-semibold"
+                        placeholder="Ex.: Diácono, Presbítero, Evangelista..."
+                      />
+                      <div className="flex flex-wrap gap-1">
+                        {["Diácono", "Diaconisa", "Presbítero", "Evangelista", "Missionária", "Obreiro(a)"].map((roleOpt) => (
+                          <button
+                            key={roleOpt}
+                            type="button"
+                            onClick={() => setCandidateRole(roleOpt)}
+                            className={`px-2 py-0.5 rounded text-[9.5px] font-bold border transition-all ${
+                              candidateRole === roleOpt
+                                ? "bg-amber-600 text-white border-amber-700"
+                                : "bg-background hover:bg-muted text-slate-700 dark:text-slate-300"
+                            }`}
+                          >
+                            {roleOpt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">Cargo ou Condição (Opcional — deixe vazio para exibir só o nome):</Label>
+                      <Input
+                        value={candidateRole}
+                        onChange={(e) => setCandidateRole(e.target.value)}
                         className="h-7 text-xs"
+                        placeholder="Deixe vazio para exibir somente o nome"
                       />
                     </div>
-                  </div>
+                  )}
 
-                  {/* Datas e Localidade */}
-                  <div className="grid grid-cols-2 gap-2">
+                  {docType === "curso" && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="space-y-1 sm:col-span-2">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">Nome do Curso / Discipulado:</Label>
+                        <Input
+                          value={courseName}
+                          onChange={(e) => setCourseName(e.target.value)}
+                          placeholder="Ex.: Discipulado & Doutrina Bíblica"
+                          className="h-7 text-xs font-semibold"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">Carga Horária:</Label>
+                        <Input
+                          value={courseHours}
+                          onChange={(e) => setCourseHours(e.target.value)}
+                          placeholder="Ex.: 40 horas"
+                          className="h-7 text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Filiação (Pais) - Exclusivo para Apresentação de Criança */}
+                  {docType === "apresentacao" && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">Nome do Pai:</Label>
+                        <Input
+                          value={fatherName}
+                          onChange={(e) => setFatherName(e.target.value)}
+                          placeholder="Nome do Pai"
+                          className="h-7 text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">Nome da Mãe:</Label>
+                        <Input
+                          value={motherName}
+                          onChange={(e) => setMotherName(e.target.value)}
+                          placeholder="Nome da Mãe"
+                          className="h-7 text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Datas conforme Tipo de Certificado */}
+                  <div className={`grid gap-2 ${docType === "apresentacao" ? "grid-cols-2" : "grid-cols-1"}`}>
                     <div className="space-y-1">
-                      <Label className="text-[10px] text-muted-foreground font-semibold">Data do Evento / Batismo:</Label>
+                      <Label className="text-[10px] text-muted-foreground font-semibold">
+                        {docType === "batismo"
+                          ? "Data do Batismo:"
+                          : docType === "apresentacao"
+                          ? "Data da Apresentação:"
+                          : docType === "consagracao"
+                          ? "Data da Consagração:"
+                          : docType === "casamento"
+                          ? "Data do Casamento / Bênção:"
+                          : docType === "curso"
+                          ? "Data de Conclusão:"
+                          : "Data de Ingresso / Emissão:"}
+                      </Label>
                       <Input
                         type="date"
                         value={eventDate}
@@ -862,66 +2143,29 @@ export function CertificadosCartasOficiaisModal({
                         className="h-7 text-xs font-mono"
                       />
                     </div>
-                    <div className="space-y-1">
-                      <Label className="text-[10px] text-muted-foreground font-semibold">Data de Nascimento (Opcional):</Label>
-                      <Input
-                        type="date"
-                        value={candidateBirthDate}
-                        onChange={(e) => setCandidateBirthDate(e.target.value)}
-                        className="h-7 text-xs font-mono"
-                      />
-                    </div>
+                    {docType === "apresentacao" && (
+                      <div className="space-y-1">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">
+                          Data de Nascimento (Obrigatória no texto):
+                        </Label>
+                        <Input
+                          type="date"
+                          value={candidateBirthDate}
+                          onChange={(e) => setCandidateBirthDate(e.target.value)}
+                          className="h-7 text-xs font-mono"
+                        />
+                      </div>
+                    )}
                   </div>
 
-                  {/* Livro, Folha e Registro */}
-                  <div className="grid grid-cols-3 gap-1.5 pt-1 border-t">
-                    <div className="space-y-1">
-                      <Label className="text-[9.5px] text-muted-foreground font-semibold">Livro Nº:</Label>
-                      <Input
-                        value={bookNumber}
-                        onChange={(e) => setBookNumber(e.target.value)}
-                        placeholder="Ex: 01"
-                        className="h-7 text-xs text-center"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-[9.5px] text-muted-foreground font-semibold">Folha Nº:</Label>
-                      <Input
-                        value={pageNumber}
-                        onChange={(e) => setPageNumber(e.target.value)}
-                        placeholder="Ex: 42"
-                        className="h-7 text-xs text-center"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-[9.5px] text-muted-foreground font-semibold">Registro / Termo:</Label>
-                      <Input
-                        value={recordNumber}
-                        onChange={(e) => setRecordNumber(e.target.value)}
-                        placeholder="Ex: 128"
-                        className="h-7 text-xs text-center"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-1">
-                      <Label className="text-[10px] text-muted-foreground font-semibold">Cidade / Localidade:</Label>
-                      <Input
-                        value={eventLocation}
-                        onChange={(e) => setEventLocation(e.target.value)}
-                        className="h-7 text-xs"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-[10px] text-muted-foreground font-semibold">Pastor Oficiante / Celebrante:</Label>
-                      <Input
-                        value={celebrantPastor}
-                        onChange={(e) => setCelebrantPastor(e.target.value)}
-                        placeholder="Deixe em branco p/ usar Pastor Titular"
-                        className="h-7 text-xs"
-                      />
-                    </div>
+                  <div className="space-y-1">
+                    <Label className="text-[10px] text-muted-foreground font-semibold">Pastor Oficiante / Celebrante:</Label>
+                    <Input
+                      value={celebrantPastor}
+                      onChange={(e) => setCelebrantPastor(e.target.value)}
+                      placeholder="Deixe em branco p/ ocultar ou informe o celebrante"
+                      className="h-7 text-xs"
+                    />
                   </div>
 
                   <div className="space-y-1">
@@ -934,10 +2178,27 @@ export function CertificadosCartasOficiaisModal({
                   </div>
 
                   <div className="space-y-1">
-                    <Label className="text-[10px] text-muted-foreground font-semibold">Texto do Corpo do Certificado:</Label>
+                    <div className="flex items-center justify-between">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">Texto do Corpo do Certificado:</Label>
+                      {hasManualBodyEdit && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHasManualBodyEdit(false);
+                            setCustomText(buildDefaultBodyText(docType, eventDate, candidateBirthDate, candidateRole, courseName, courseHours));
+                          }}
+                          className="text-[9.5px] font-bold text-amber-700 hover:underline flex items-center gap-0.5"
+                        >
+                          <RotateCcw className="w-2.5 h-2.5" /> Restaurar c/ datas
+                        </button>
+                      )}
+                    </div>
                     <Textarea
                       value={customText}
-                      onChange={(e) => setCustomText(e.target.value)}
+                      onChange={(e) => {
+                        setHasManualBodyEdit(true);
+                        setCustomText(e.target.value);
+                      }}
                       rows={3}
                       className="text-xs resize-none leading-relaxed"
                     />
@@ -1127,22 +2388,68 @@ export function CertificadosCartasOficiaisModal({
                   </div>
                 </div>
 
-                {/* Tamanhos de Fontes */}
+                {/* Tamanhos de Todas as Informações do Certificado */}
                 <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2.5">
-                  <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 border-b pb-1">
-                    <Sliders className="w-3.5 h-3.5 text-amber-600" />
-                    Tamanhos de Fontes (Pixels):
-                  </Label>
+                  <div className="flex items-center justify-between border-b pb-1.5">
+                    <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <Sliders className="w-3.5 h-3.5 text-amber-600" />
+                      Tamanhos das Informações (px):
+                    </Label>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => adjustAllFontSizes(-1)}
+                        className="h-6 px-2 text-[10px] font-bold"
+                        title="Diminuir todas as fontes"
+                      >
+                        A- Tudo
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => adjustAllFontSizes(1)}
+                        className="h-6 px-2 text-[10px] font-bold"
+                        title="Aumentar todas as fontes"
+                      >
+                        A+ Tudo
+                      </Button>
+                    </div>
+                  </div>
 
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="space-y-1">
+                      <Label className="text-[9px] text-muted-foreground font-semibold">Cabeçalho ({fontSizeHeader}px):</Label>
+                      <Input
+                        type="number"
+                        min={9}
+                        max={26}
+                        value={fontSizeHeader}
+                        onChange={(e) => setFontSizeHeader(Number(e.target.value) || 13)}
+                        className="h-7 text-xs text-center"
+                      />
+                    </div>
                     <div className="space-y-1">
                       <Label className="text-[9px] text-muted-foreground font-semibold">Título ({fontSizeTitle}px):</Label>
                       <Input
                         type="number"
-                        min={18}
-                        max={42}
+                        min={16}
+                        max={56}
                         value={fontSizeTitle}
-                        onChange={(e) => setFontSizeTitle(Number(e.target.value))}
+                        onChange={(e) => setFontSizeTitle(Number(e.target.value) || 28)}
+                        className="h-7 text-xs text-center"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[9px] text-muted-foreground font-semibold">Introdução ({fontSizeIntro}px):</Label>
+                      <Input
+                        type="number"
+                        min={10}
+                        max={26}
+                        value={fontSizeIntro}
+                        onChange={(e) => setFontSizeIntro(Number(e.target.value) || 14)}
                         className="h-7 text-xs text-center"
                       />
                     </div>
@@ -1151,9 +2458,9 @@ export function CertificadosCartasOficiaisModal({
                       <Input
                         type="number"
                         min={20}
-                        max={52}
+                        max={72}
                         value={fontSizeName}
-                        onChange={(e) => setFontSizeName(Number(e.target.value))}
+                        onChange={(e) => setFontSizeName(Number(e.target.value) || 36)}
                         className="h-7 text-xs text-center"
                       />
                     </div>
@@ -1162,9 +2469,31 @@ export function CertificadosCartasOficiaisModal({
                       <Input
                         type="number"
                         min={10}
-                        max={22}
+                        max={28}
                         value={fontSizeBody}
-                        onChange={(e) => setFontSizeBody(Number(e.target.value))}
+                        onChange={(e) => setFontSizeBody(Number(e.target.value) || 15)}
+                        className="h-7 text-xs text-center"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[9px] text-muted-foreground font-semibold">Filiação/Vers. ({fontSizeDetails}px):</Label>
+                      <Input
+                        type="number"
+                        min={9}
+                        max={22}
+                        value={fontSizeDetails}
+                        onChange={(e) => setFontSizeDetails(Number(e.target.value) || 12)}
+                        className="h-7 text-xs text-center"
+                      />
+                    </div>
+                    <div className="space-y-1 col-span-2 sm:col-span-2">
+                      <Label className="text-[9px] text-muted-foreground font-semibold">Assinaturas ({fontSizeSignatures}px):</Label>
+                      <Input
+                        type="number"
+                        min={9}
+                        max={20}
+                        value={fontSizeSignatures}
+                        onChange={(e) => setFontSizeSignatures(Number(e.target.value) || 11)}
                         className="h-7 text-xs text-center"
                       />
                     </div>
@@ -1185,7 +2514,7 @@ export function CertificadosCartasOficiaisModal({
                       <div className="flex items-center gap-1.5">
                         <input
                           type="color"
-                          value={colorTitle}
+                          value={safeColorInputHex(colorTitle, "#9A3412")}
                           onChange={(e) => setColorTitle(e.target.value)}
                           className="w-7 h-7 rounded border cursor-pointer p-0.5"
                         />
@@ -1202,7 +2531,7 @@ export function CertificadosCartasOficiaisModal({
                       <div className="flex items-center gap-1.5">
                         <input
                           type="color"
-                          value={colorName}
+                          value={safeColorInputHex(colorName, "#78350F")}
                           onChange={(e) => setColorName(e.target.value)}
                           className="w-7 h-7 rounded border cursor-pointer p-0.5"
                         />
@@ -1219,7 +2548,7 @@ export function CertificadosCartasOficiaisModal({
                       <div className="flex items-center gap-1.5">
                         <input
                           type="color"
-                          value={colorBody}
+                          value={safeColorInputHex(colorBody, "#1F2937")}
                           onChange={(e) => setColorBody(e.target.value)}
                           className="w-7 h-7 rounded border cursor-pointer p-0.5"
                         />
@@ -1236,7 +2565,7 @@ export function CertificadosCartasOficiaisModal({
                       <div className="flex items-center gap-1.5">
                         <input
                           type="color"
-                          value={colorAccentBorder}
+                          value={safeColorInputHex(colorAccentBorder, "#D97706")}
                           onChange={(e) => setColorAccentBorder(e.target.value)}
                           className="w-7 h-7 rounded border cursor-pointer p-0.5"
                         />
@@ -1312,14 +2641,14 @@ export function CertificadosCartasOficiaisModal({
 
               {/* TAB 3: FUNDO, UPLOAD DE MODELOS, BORDAS & SELOS */}
               <TabsContent value="estilo" className="space-y-3 pt-2">
-                {/* Upload e Galeria de Modelos de Fundo */}
+                {/* Upload e Galeria de Modelos de Fundo (Disponível para todos os 6 modelos) */}
                 <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2.5">
-                  <div className="flex items-center justify-between border-b pb-1">
+                  <div className="flex items-center justify-between border-b pb-1 gap-1">
                     <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                      <Upload className="w-3.5 h-3.5 text-amber-600" />
-                      Upload de Modelos de Fundo:
+                      <Upload className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span className="truncate">Upload de Imagem ({DOC_TYPE_LABELS[docType]}):</span>
                     </Label>
-                    <Badge variant="outline" className="text-[9px] bg-amber-50 text-amber-900 border-amber-300 font-bold">
+                    <Badge variant="outline" className="text-[9px] bg-amber-50 text-amber-900 border-amber-300 font-bold shrink-0">
                       JPG, PNG, WEBP
                     </Badge>
                   </div>
@@ -1340,8 +2669,11 @@ export function CertificadosCartasOficiaisModal({
                     className="w-full h-9 text-xs font-bold border-dashed border-amber-500 hover:bg-amber-50 dark:hover:bg-slate-800 text-amber-900 dark:text-amber-200 flex items-center justify-center gap-2"
                   >
                     <Upload className="w-4 h-4 text-amber-600" />
-                    Fazer Upload de Novo Modelo de Fundo
+                    Fazer Upload de Fundo para {DOC_TYPE_LABELS[docType]}
                   </Button>
+                  <p className="text-[10px] text-muted-foreground">
+                    Cada modelo (Batismo, Apresentação, Membrasia, Consagração, Casamento e Curso) memoriza sua própria imagem de fundo ou pode compartilhar a mesma galeria.
+                  </p>
 
                   {/* Galeria de Modelos Salvos */}
                   {savedBgModels.length > 0 && (
@@ -1374,30 +2706,217 @@ export function CertificadosCartasOficiaisModal({
                     </div>
                   )}
 
-                  {/* Ajuste de Enquadramento da Imagem de Fundo Customizada */}
+                  {/* Ajuste de Enquadramento, Tamanho, Opacidade e Coloração da Imagem Carregada */}
                   {bgType === "custom_img" && (
-                    <div className="space-y-1 pt-1 border-t">
-                      <Label className="text-[10px] text-muted-foreground font-semibold">Ajuste de Enquadramento do Fundo:</Label>
-                      <div className="grid grid-cols-3 gap-1">
-                        {[
-                          { id: "cover", label: "Preencher (Cover)" },
-                          { id: "contain", label: "Proporção (Contain)" },
-                          { id: "fill", label: "Esticar 100%" }
-                        ].map((fit) => (
-                          <button
-                            key={fit.id}
-                            type="button"
-                            onClick={() => setBgImageFit(fit.id as any)}
-                            className={`py-1 px-1 rounded text-[9.5px] font-bold border ${
-                              bgImageFit === fit.id ? "bg-amber-600 text-white border-amber-700" : "bg-background hover:bg-muted"
-                            }`}
-                          >
-                            {fit.label}
-                          </button>
-                        ))}
+                    <div className="space-y-2.5 pt-2 border-t">
+                      <div className="space-y-1">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">Ajuste de Enquadramento:</Label>
+                        <div className="grid grid-cols-3 gap-1">
+                          {[
+                            { id: "contain", label: "Centralizado (Proporção)" },
+                            { id: "cover", label: "Preencher (Cover)" },
+                            { id: "fill", label: "Esticar 100%" }
+                          ].map((fit) => (
+                            <button
+                              key={fit.id}
+                              type="button"
+                              onClick={() => setBgImageFit(fit.id as any)}
+                              className={`py-1 px-1 rounded text-[9.5px] font-bold border ${
+                                bgImageFit === fit.id ? "bg-amber-600 text-white border-amber-700" : "bg-background hover:bg-muted"
+                              }`}
+                            >
+                              {fit.label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10px] font-semibold text-muted-foreground">
+                            <span>Tamanho do Logo/Fundo:</span>
+                            <span>{customBgScale}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="20"
+                            max="160"
+                            step="5"
+                            value={customBgScale}
+                            onChange={(e) => setCustomBgScale(Number(e.target.value))}
+                            className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10px] font-semibold text-muted-foreground">
+                            <span>Opacidade:</span>
+                            <span>{Math.round(customBgOpacity * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.05"
+                            max="1"
+                            step="0.05"
+                            value={customBgOpacity}
+                            onChange={(e) => setCustomBgOpacity(parseFloat(e.target.value))}
+                            className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">Coloração da Imagem / Logo Carregado:</Label>
+                        <div className="flex flex-wrap gap-1">
+                          {[
+                            { id: "original", label: "Original" },
+                            { id: "grayscale", label: "P&B" },
+                            { id: "sepia", label: "Sépia" },
+                            { id: "gold", label: "Dourado" },
+                            { id: "blue", label: "Azul" },
+                            { id: "wine", label: "Vinho" },
+                            { id: "emerald", label: "Esmeralda" },
+                            { id: "custom", label: "Personalizada" },
+                          ].map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => setCustomBgColorMode(c.id as any)}
+                              className={`px-2 py-0.5 rounded text-[9.5px] font-bold border ${
+                                customBgColorMode === c.id
+                                  ? "bg-amber-600 text-white border-amber-700"
+                                  : "bg-background hover:bg-muted text-slate-700 dark:text-slate-300"
+                              }`}
+                            >
+                              {c.label}
+                            </button>
+                          ))}
+                        </div>
+                        {customBgColorMode === "custom" && (
+                          <div className="flex items-center gap-2 pt-1">
+                            <input
+                              type="color"
+                              value={safeColorInputHex(customBgColorHex, "#92400E")}
+                              onChange={(e) => setCustomBgColorHex(e.target.value)}
+                              className="w-7 h-7 rounded border cursor-pointer p-0.5"
+                            />
+                            <Input
+                              value={customBgColorHex}
+                              onChange={(e) => setCustomBgColorHex(e.target.value)}
+                              className="h-7 text-xs font-mono uppercase flex-1"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={handleApplyBgToAllModels}
+                        className="w-full h-7 text-[10.5px] font-bold"
+                      >
+                        <Layers className="w-3 h-3 mr-1.5 text-amber-600" />
+                        Aplicar esta imagem em todos os 6 modelos
+                      </Button>
                     </div>
                   )}
+                </div>
+
+                {/* Controle de Tamanho, Upload e Coloração do Logo da Igreja */}
+                <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2.5">
+                  <div className="flex items-center justify-between border-b pb-1">
+                    <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5 text-amber-600" />
+                      Logo do Cabeçalho (Tamanho & Coloração):
+                    </Label>
+                    {customHeaderLogoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomHeaderLogoUrl("")}
+                        className="text-[9.5px] font-bold text-red-600 hover:underline"
+                      >
+                        Usar padrão
+                      </button>
+                    )}
+                  </div>
+
+                  <input
+                    type="file"
+                    ref={headerLogoInputRef}
+                    accept="image/*"
+                    onChange={handleHeaderLogoUpload}
+                    className="hidden"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => headerLogoInputRef.current?.click()}
+                    className="w-full h-8 text-xs font-bold border-dashed border-amber-500 hover:bg-amber-50 dark:hover:bg-slate-800 text-amber-900 dark:text-amber-200"
+                  >
+                    <Upload className="w-3.5 h-3.5 mr-1.5 text-amber-600" />
+                    Fazer Upload de Logo para o Cabeçalho
+                  </Button>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[10px] font-semibold text-muted-foreground">
+                      <span>Tamanho do Logo:</span>
+                      <span>{headerLogoSize}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="32"
+                      max="140"
+                      step="2"
+                      value={headerLogoSize}
+                      onChange={(e) => setHeaderLogoSize(Number(e.target.value))}
+                      className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className="text-[10px] text-muted-foreground font-semibold">Coloração do Logo:</Label>
+                    <div className="flex flex-wrap gap-1">
+                      {[
+                        { id: "original", label: "Original" },
+                        { id: "grayscale", label: "P&B" },
+                        { id: "sepia", label: "Sépia" },
+                        { id: "gold", label: "Dourado" },
+                        { id: "blue", label: "Azul" },
+                        { id: "wine", label: "Vinho" },
+                        { id: "emerald", label: "Esmeralda" },
+                        { id: "custom", label: "Personalizada" },
+                      ].map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setHeaderLogoColorMode(c.id as any)}
+                          className={`px-2 py-0.5 rounded text-[9.5px] font-bold border ${
+                            headerLogoColorMode === c.id
+                              ? "bg-amber-600 text-white border-amber-700"
+                              : "bg-background hover:bg-muted text-slate-700 dark:text-slate-300"
+                          }`}
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                        {headerLogoColorMode === "custom" && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <input
+                          type="color"
+                          value={safeColorInputHex(headerLogoColorHex, "#92400E")}
+                          onChange={(e) => setHeaderLogoColorHex(e.target.value)}
+                          className="w-7 h-7 rounded border cursor-pointer p-0.5"
+                        />
+                        <Input
+                          value={headerLogoColorHex}
+                          onChange={(e) => setHeaderLogoColorHex(e.target.value)}
+                          className="h-7 text-xs font-mono uppercase flex-1"
+                        />
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* Estilos Tradicionais e Texturas de Fundo */}
@@ -1420,7 +2939,7 @@ export function CertificadosCartasOficiaisModal({
                       <button
                         key={bg.id}
                         type="button"
-                        onClick={() => setBgType(bg.id as any)}
+                        onClick={() => handleSelectTextureBg(bg.id as any)}
                         className={`py-1.5 px-2 rounded-lg text-xs font-bold border text-left truncate transition-all ${
                           bgType === bg.id
                             ? "bg-amber-500/10 border-amber-500 text-amber-900 dark:text-amber-200 ring-1 ring-amber-500"
@@ -1454,11 +2973,11 @@ export function CertificadosCartasOficiaisModal({
                   </Select>
                 </div>
 
-                {/* Selo 3D de Autenticidade & Emblema */}
+                {/* Selo / Fita Decorativa Opcional */}
                 <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2">
                   <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 border-b pb-1">
                     <Award className="w-3.5 h-3.5 text-amber-600" />
-                    Selo 3D de Autenticidade / Fita:
+                    Emblema / Fita Decorativa (Opcional):
                   </Label>
 
                   <Select value={sealType} onValueChange={(v: any) => setSealType(v)}>
@@ -1466,11 +2985,10 @@ export function CertificadosCartasOficiaisModal({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="gold_3d">🥇 Selo 3D Dourado em Relevo</SelectItem>
+                      <SelectItem value="none">Sem Selo / Emblema (Limpo)</SelectItem>
                       <SelectItem value="red_ribbon">🎗️ Fita de Gala Vermelha Imperial</SelectItem>
                       <SelectItem value="silver_badge">🥈 Distintivo Prateado de Excelência</SelectItem>
                       <SelectItem value="emerald_seal">🟢 Selo Esmeralda Sacro</SelectItem>
-                      <SelectItem value="none">🚫 Omitir Selo</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -1486,20 +3004,37 @@ export function CertificadosCartasOficiaisModal({
                   </div>
 
                   {showWatermark && (
-                    <div className="space-y-1 pt-1">
-                      <div className="flex justify-between text-[10px] font-semibold text-muted-foreground">
-                        <span>Opacidade da Marca d'Água:</span>
-                        <span>{Math.round(watermarkOpacity * 100)}%</span>
+                    <div className="space-y-2 pt-1">
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[10px] font-semibold text-muted-foreground">
+                          <span>Opacidade da Marca d'Água:</span>
+                          <span>{Math.round(watermarkOpacity * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.01"
+                          max="0.35"
+                          step="0.01"
+                          value={watermarkOpacity}
+                          onChange={(e) => setWatermarkOpacity(parseFloat(e.target.value))}
+                          className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min="0.01"
-                        max="0.25"
-                        step="0.01"
-                        value={watermarkOpacity}
-                        onChange={(e) => setWatermarkOpacity(parseFloat(e.target.value))}
-                        className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
-                      />
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[10px] font-semibold text-muted-foreground">
+                          <span>Tamanho da Marca d'Água:</span>
+                          <span>{watermarkScale}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="40"
+                          max="160"
+                          step="5"
+                          value={watermarkScale}
+                          onChange={(e) => setWatermarkScale(Number(e.target.value))}
+                          className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                        />
+                      </div>
                     </div>
                   )}
 
@@ -1509,16 +3044,354 @@ export function CertificadosCartasOficiaisModal({
                   </div>
                 </div>
               </TabsContent>
+
+              {/* TAB 4: EMISSÃO EM LOTE (VÁRIOS NOMES EM 1 PDF) */}
+              <TabsContent value="lote" className="space-y-3 pt-2">
+                {(() => {
+                  const filteredBatchMembers = members.filter((m) =>
+                    m.name.toLowerCase().includes(batchSearchTerm.trim().toLowerCase())
+                  );
+                  const manualCount = batchManualLines
+                    .split(/\r?\n/)
+                    .map(s => s.trim())
+                    .filter(Boolean).length;
+                  const totalBatchCount = batchSelectedMemberIds.length + manualCount;
+
+                  return (
+                    <div className="space-y-3">
+                      <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2.5">
+                        <div className="flex items-center justify-between border-b pb-1.5">
+                          <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                            <Users className="w-3.5 h-3.5 text-amber-600" />
+                            Emissão em Lote ({DOC_TYPE_LABELS[docType]})
+                          </Label>
+                          <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-900 border-amber-300 font-bold">
+                            {totalBatchCount} selecionado(s)
+                          </Badge>
+                        </div>
+
+                        <p className="text-[10.5px] text-muted-foreground leading-snug">
+                          Ideal para dias de batismo, apresentação coletiva, consagração ou formatura de turma. Gera um único PDF A4 Paisagem com um certificado por página usando o layout visual atual.
+                        </p>
+
+                        {/* Busca & Selecionar Todos */}
+                        <div className="flex items-center gap-1.5">
+                          <div className="relative flex-1">
+                            <Search className="w-3.5 h-3.5 absolute left-2 top-2 text-muted-foreground" />
+                            <Input
+                              value={batchSearchTerm}
+                              onChange={(e) => setBatchSearchTerm(e.target.value)}
+                              placeholder="Filtrar membros do rol..."
+                              className="h-7 pl-7 text-xs"
+                            />
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setBatchSelectedMemberIds(filteredBatchMembers.map(m => m.id))}
+                            className="h-7 px-2 text-[10px] font-bold"
+                          >
+                            Todos
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setBatchSelectedMemberIds([])}
+                            className="h-7 px-2 text-[10px] font-bold"
+                          >
+                            Limpar
+                          </Button>
+                        </div>
+
+                        {/* Lista com checkboxes */}
+                        <div className="max-h-44 overflow-y-auto border rounded-lg p-1.5 bg-slate-50 dark:bg-slate-900 space-y-1">
+                          {filteredBatchMembers.length === 0 ? (
+                            <p className="text-[11px] text-muted-foreground text-center py-4">
+                              Nenhum membro encontrado para o filtro.
+                            </p>
+                          ) : (
+                            filteredBatchMembers.map((m) => {
+                              const checked = batchSelectedMemberIds.includes(m.id);
+                              return (
+                                <label
+                                  key={m.id}
+                                  className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-md cursor-pointer text-xs transition-colors ${
+                                    checked
+                                      ? "bg-amber-500/15 border border-amber-400 font-semibold text-amber-950 dark:text-amber-200"
+                                      : "hover:bg-white dark:hover:bg-slate-800"
+                                  }`}
+                                >
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() =>
+                                        setBatchSelectedMemberIds((prev) =>
+                                          prev.includes(m.id)
+                                            ? prev.filter(id => id !== m.id)
+                                            : [...prev, m.id]
+                                        )
+                                      }
+                                      className="accent-amber-600 rounded w-3.5 h-3.5 shrink-0"
+                                    />
+                                    <span className="truncate">{m.name}</span>
+                                  </span>
+                                  {m.baptismDate && docType === "batismo" && (
+                                    <span className="text-[9.5px] text-muted-foreground shrink-0 font-mono">
+                                      {m.baptismDate}
+                                    </span>
+                                  )}
+                                </label>
+                              );
+                            })
+                          )}
+                        </div>
+
+                        {/* Lista Manual Adicional (1 nome por linha) */}
+                        <div className="space-y-1 pt-1">
+                          <Label className="text-[10px] text-muted-foreground font-semibold">
+                            Nomes Adicionais Manuais (1 por linha{docType === "casamento" ? " — use 'Nome 1 & Nome 2'" : ""}):
+                          </Label>
+                          <Textarea
+                            value={batchManualLines}
+                            onChange={(e) => setBatchManualLines(e.target.value)}
+                            placeholder={
+                              docType === "casamento"
+                                ? "João da Silva & Maria Oliveira\nPedro Souza & Ana Paula"
+                                : "Carlos Eduardo Pereira\nAna Beatriz Souza"
+                            }
+                            rows={3}
+                            className="text-xs resize-none"
+                          />
+                        </div>
+
+                        <Button
+                          type="button"
+                          onClick={handleGenerateBatchPdf}
+                          disabled={batchGenerating || totalBatchCount === 0}
+                          className="w-full h-9 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-xs"
+                        >
+                          {batchGenerating ? (
+                            <>
+                              <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                              Gerando página {batchProgress?.current || 1} de {batchProgress?.total || totalBatchCount}...
+                            </>
+                          ) : (
+                            <>
+                              <Download className="w-4 h-4 mr-1.5" />
+                              Gerar PDF Único em Lote ({totalBatchCount} {totalBatchCount === 1 ? "certificado" : "certificados"})
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </TabsContent>
+
+              {/* TAB 5: HISTÓRICO DE EMISSÕES & MODELOS FAVORITOS SALVOS */}
+              <TabsContent value="historico" className="space-y-3 pt-2">
+                {/* Modelos Favoritos Salvos */}
+                <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2.5">
+                  <div className="flex items-center justify-between border-b pb-1">
+                    <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <Bookmark className="w-3.5 h-3.5 text-amber-600" />
+                      Estilos Favoritos (Fontes, Cores & Fundo):
+                    </Label>
+                    <Badge variant="outline" className="text-[9px] font-bold">
+                      {favoritePresets.length} salvo(s)
+                    </Badge>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      value={newPresetName}
+                      onChange={(e) => setNewPresetName(e.target.value)}
+                      placeholder="Ex.: Padrão Ouro Batismo"
+                      className="h-7 text-xs flex-1"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleSaveFavoritePreset}
+                      className="h-7 px-2.5 text-[10.5px] font-bold bg-amber-600 hover:bg-amber-700 text-white"
+                    >
+                      Salvar Estilo
+                    </Button>
+                  </div>
+
+                  {favoritePresets.length === 0 ? (
+                    <p className="text-[10.5px] text-muted-foreground italic py-1">
+                      Nenhum estilo salvo ainda. Configure fontes, cores e fundo e salve acima para reutilizar com 1 clique.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+                      {favoritePresets.map((preset) => (
+                        <div
+                          key={preset.id}
+                          className="flex items-center justify-between gap-2 p-2 rounded-lg border bg-slate-50 dark:bg-slate-900"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold truncate text-slate-900 dark:text-slate-100">
+                              {preset.name}
+                            </div>
+                            <div className="text-[9.5px] text-muted-foreground flex items-center gap-1.5">
+                              <span>{DOC_TYPE_LABELS[preset.docType] || preset.docType}</span>
+                              <span
+                                className="w-2.5 h-2.5 rounded-full inline-block border"
+                                style={{ backgroundColor: preset.style?.colorAccentBorder || "#D97706" }}
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleApplyFavoritePreset(preset)}
+                              className="h-6 px-2 text-[10px] font-bold text-amber-800 border-amber-300 hover:bg-amber-50"
+                            >
+                              Aplicar
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => handleDeleteFavoritePreset(preset.id)}
+                              className="h-6 w-6 p-0 text-red-600 hover:bg-red-50"
+                              title="Excluir estilo favorito"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Histórico Automático de Certificados Emitidos */}
+                <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2.5">
+                  <div className="flex items-center justify-between border-b pb-1">
+                    <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-amber-600" />
+                      Histórico de Certificados Emitidos:
+                    </Label>
+                    <Badge variant="outline" className="text-[9px] font-bold">
+                      {historyItems.length} registro(s)
+                    </Badge>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-2 top-2 text-muted-foreground" />
+                    <Input
+                      value={historySearch}
+                      onChange={(e) => setHistorySearch(e.target.value)}
+                      placeholder="Buscar por nome, casal ou tipo..."
+                      className="h-7 pl-7 text-xs"
+                    />
+                  </div>
+
+                  {(() => {
+                    const q = historySearch.trim().toLowerCase();
+                    const filteredHistory = historyItems.filter((item) => {
+                      if (!q) return true;
+                      return (
+                        item.candidateName.toLowerCase().includes(q) ||
+                        (item.spouseName || "").toLowerCase().includes(q) ||
+                        (DOC_TYPE_LABELS[item.docType] || "").toLowerCase().includes(q)
+                      );
+                    });
+
+                    if (filteredHistory.length === 0) {
+                      return (
+                        <p className="text-[10.5px] text-muted-foreground italic text-center py-4">
+                          Nenhum certificado registrado no histórico ainda. Ao imprimir, baixar PDF, PNG ou gerar em lote, o registro aparecerá aqui automaticamente.
+                        </p>
+                      );
+                    }
+
+                    return (
+                      <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+                        {filteredHistory.map((item) => {
+                          const displayItemName =
+                            item.docType === "casamento" && item.spouseName
+                              ? `${item.candidateName} & ${item.spouseName}`
+                              : item.candidateName;
+                          const issuedLabel = item.issuedAt
+                            ? new Date(item.issuedAt).toLocaleString("pt-BR", {
+                                day: "2-digit",
+                                month: "2-digit",
+                                year: "numeric",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })
+                            : "";
+                          return (
+                            <div
+                              key={item.id}
+                              className="p-2 rounded-lg border bg-slate-50 dark:bg-slate-900 space-y-1.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-bold truncate text-slate-900 dark:text-slate-100">
+                                    {displayItemName}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                                    <Badge variant="outline" className="text-[9px] py-0 px-1.5 bg-amber-50 text-amber-900 border-amber-300">
+                                      {DOC_TYPE_LABELS[item.docType] || item.docType}
+                                    </Badge>
+                                    <Badge variant="outline" className="text-[9px] py-0 px-1.5 uppercase">
+                                      {item.actionType}
+                                    </Badge>
+                                    {issuedLabel && (
+                                      <span className="text-[9.5px] text-muted-foreground">{issuedLabel}</span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex items-center justify-end gap-1.5 pt-0.5 border-t border-slate-200/70 dark:border-slate-800">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => handleRestoreFromHistory(item)}
+                                  className="h-6 px-2 text-[10px] font-bold text-amber-800 border-amber-300 hover:bg-amber-50"
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5 mr-1" />
+                                  2ª Via / Reemitir
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => handleDeleteHistoryItem(item.id)}
+                                  className="h-6 w-6 p-0 text-red-600 hover:bg-red-50"
+                                  title="Remover do histórico"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </Button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+              </TabsContent>
             </Tabs>
           </div>
 
-          {/* PAINEL DIREITO: VISUALIZADOR REAL EM TAMANHO A4 (7 colunas) */}
-          <div className="lg:col-span-7 flex flex-col items-center justify-start bg-slate-200/90 dark:bg-slate-950 p-3 rounded-2xl border overflow-x-auto min-h-[520px]">
+          {/* PAINEL DIREITO: VISUALIZADOR REAL EM TAMANHO A4 AJUSTADO POR INTEIRO (7 colunas) */}
+          <div className="lg:col-span-7 flex flex-col items-center justify-start bg-slate-200/90 dark:bg-slate-950 p-3 rounded-2xl border overflow-hidden min-h-[440px] lg:h-[78vh] lg:max-h-[78vh]">
             {/* BARRA SUPERIOR DE AÇÕES DO PREVIEW */}
-            <div className="w-full flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-300 dark:border-slate-800 shrink-0">
+            <div className="w-full flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2 border-b border-slate-300 dark:border-slate-800 shrink-0">
               <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-amber-600" />
-                Pré-visualização A4 ({orientation === "landscape" ? "297 × 210 mm - Paisagem" : "210 × 297 mm - Retrato"})
+                Pré-visualização A4 (297 × 210 mm • {Math.round(previewScale * 100)}%)
               </span>
 
               <div className="flex items-center gap-1.5">
@@ -1534,271 +3407,441 @@ export function CertificadosCartasOficiaisModal({
               </div>
             </div>
 
-            {/* O CERTIFICADO/CARTA EM SI (CONTÊINER CAPTURADO VIA HTML-TO-IMAGE E PRINT) */}
-            <div className="w-full flex justify-center overflow-x-auto p-1">
+            {/* VIEWPORT AUTO-AJUSTÁVEL PARA EXIBIR O CERTIFICADO POR INTEIRO SEM CORTAR */}
+            <div ref={previewViewportRef} className="flex-1 w-full min-h-0 flex items-center justify-center overflow-hidden p-1">
               <div
-                id="certificado-print-container"
-                className={`text-slate-900 shadow-2xl relative transition-all duration-300 select-none overflow-hidden ${
-                  orientation === "landscape" 
-                    ? "w-[297mm] min-w-[297mm] h-[210mm] min-h-[210mm]" 
-                    : "w-[210mm] min-w-[210mm] h-[297mm] min-h-[297mm]"
-                }`}
                 style={{
-                  boxSizing: "border-box",
-                  ...getBackgroundStyle()
+                  width: `${Math.round(1122.52 * previewScale)}px`,
+                  height: `${Math.round(793.7 * previewScale)}px`,
+                  position: "relative",
+                  flexShrink: 0,
                 }}
               >
-                {/* MARCA D'ÁGUA CENTRAL EM BRANDING SUAVE */}
-                {showWatermark && logoUrl && (
-                  <div 
-                    className="absolute inset-0 flex items-center justify-center pointer-events-none z-0"
-                    style={{ opacity: watermarkOpacity }}
+                <div
+                  style={{
+                    width: "297mm",
+                    height: "210mm",
+                    transform: `scale(${previewScale})`,
+                    transformOrigin: "top left",
+                  }}
+                >
+                  <div
+                    id="certificado-print-container"
+                    className="text-slate-900 shadow-2xl relative select-none overflow-hidden w-[297mm] min-w-[297mm] h-[210mm] min-h-[210mm]"
+                    style={{
+                      boxSizing: "border-box",
+                      ...getBackgroundStyle()
+                    }}
                   >
-                    <img src={logoUrl} alt="OBPC Watermark" className="w-[120mm] h-[120mm] object-contain" />
-                  </div>
-                )}
-
-                {/* BORDAS ORNAMENTAIS DINÂMICAS */}
-                {borderPattern !== "none" && (
-                  <>
-                    {/* Borda Externa Dupla */}
-                    <div 
-                      className={`absolute inset-3 border-4 ${borderPattern === "gold_double" ? "border-double" : "border-solid"} rounded-lg pointer-events-none z-10 flex flex-col justify-between p-3`}
-                      style={{ borderColor: colorAccentBorder }}
+                    {/* FILTROS SVG INLINE PARA COLORAÇÃO PERSONALIZADA DO LOGO E FUNDO */}
+                    <svg
+                      aria-hidden="true"
+                      width="0"
+                      height="0"
+                      style={{ position: "absolute", width: 0, height: 0, overflow: "hidden", pointerEvents: "none" }}
                     >
-                      {/* Cantos Filigranados com Simbologia */}
-                      <div className="flex justify-between items-center text-xs font-mono font-bold" style={{ color: colorAccentBorder }}>
-                        <span>❖</span>
-                        <span className="text-[9px] tracking-widest uppercase font-serif">
-                          {churchHeaderBranch.toUpperCase()}
-                        </span>
-                        <span>❖</span>
-                      </div>
-                      <div className="flex justify-between items-center text-xs font-mono font-bold" style={{ color: colorAccentBorder }}>
-                        <span>❖</span>
-                        <span className="text-[9px] tracking-widest uppercase font-serif">
-                          DOCUMENTO ECLESIÁSTICO AUTÊNTICO • SECRETARIA GERAL
-                        </span>
-                        <span>❖</span>
-                      </div>
-                    </div>
+                      <defs>
+                        <filter id={headerLogoFilterId} colorInterpolationFilters="sRGB">
+                          <feColorMatrix type="matrix" values={buildColorTintMatrix(headerLogoColorHex)} />
+                        </filter>
+                        <filter id={customBgFilterId} colorInterpolationFilters="sRGB">
+                          <feColorMatrix type="matrix" values={buildColorTintMatrix(customBgColorHex)} />
+                        </filter>
+                      </defs>
+                    </svg>
 
-                    {/* Borda Interna Fina Trastejada */}
-                    <div 
-                      className="absolute inset-5 border border-dashed rounded-md pointer-events-none z-10"
-                      style={{ borderColor: `${colorAccentBorder}90` }}
-                    />
-                  </>
-                )}
+                    {/* IMAGEM / LOGO DE FUNDO CARREGADO COM TAMANHO, OPACIDADE E COLORAÇÃO */}
+                    {bgType === "custom_img" && customBgImageUrl && (
+                      <div
+                        className="absolute inset-0 flex items-center justify-center pointer-events-none z-0 overflow-hidden"
+                        style={{ opacity: customBgOpacity }}
+                      >
+                        <img
+                          src={customBgImageUrl}
+                          alt="Modelo de Fundo Personalizado"
+                          style={{
+                            width: bgImageFit === "fill" ? "100%" : `${customBgScale}%`,
+                            height: bgImageFit === "fill" ? "100%" : `${customBgScale}%`,
+                            objectFit: bgImageFit === "fill" ? "fill" : bgImageFit === "cover" ? "cover" : "contain",
+                            filter: resolveImageColorFilter(customBgColorMode, customBgFilterId),
+                          }}
+                        />
+                      </div>
+                    )}
 
-                {/* CONTEÚDO PRINCIPAL DO CERTIFICADO CENTRALIZADO */}
-                <div className="relative z-20 h-full p-6 sm:p-10 flex flex-col justify-between items-center text-center">
-                  
-                  {/* CABEÇALHO DO DOCUMENTO: LOGO À ESQUERDA + DADOS À DIREITA (CONFORME REQUISITADO) */}
-                  <div className="w-full flex flex-col items-center pt-1">
-                    {headerLayout === "left_logo" ? (
-                      /* CABEÇALHO COM LOGO À ESQUERDA E DADOS À SUA DIREITA */
-                      <div className="w-full max-w-4xl flex items-center justify-center gap-5 sm:gap-7 pb-2.5 border-b border-slate-300/80">
-                        {logoUrl ? (
-                          <div className="shrink-0 flex items-center justify-center">
-                            <img src={logoUrl} alt="Logo Church" className="h-16 sm:h-20 w-auto object-contain filter drop-shadow-xs" />
+                    {/* MARCA D'ÁGUA CENTRAL EM BRANDING SUAVE */}
+                    {showWatermark && logoUrl && (
+                      <div
+                        className="absolute inset-0 flex items-center justify-center pointer-events-none z-0"
+                        style={{ opacity: watermarkOpacity }}
+                      >
+                        <img
+                          src={logoUrl}
+                          alt="Logo Marca d'Água"
+                          style={{
+                            width: `${Math.round(120 * (watermarkScale / 100))}mm`,
+                            height: `${Math.round(120 * (watermarkScale / 100))}mm`,
+                            objectFit: "contain",
+                            filter: resolveImageColorFilter(headerLogoColorMode, headerLogoFilterId),
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    {/* BORDAS ORNAMENTAIS DINÂMICAS (SEM LEGENDAS SUPERIORES/INFERIORES INDESEJADAS) */}
+                    {borderPattern !== "none" && (
+                      <>
+                        <div
+                          className={`absolute inset-3 border-4 ${borderPattern === "gold_double" ? "border-double" : "border-solid"} rounded-lg pointer-events-none z-10 flex flex-col justify-between p-3`}
+                          style={{ borderColor: colorAccentBorder }}
+                        >
+                          <div className="flex justify-between items-center text-xs font-mono font-bold" style={{ color: colorAccentBorder }}>
+                            <span>❖</span>
+                            <span>❖</span>
                           </div>
-                        ) : null}
-                        <div className="flex flex-col text-left justify-center min-w-0 flex-1">
-                          <h3 className="text-xs sm:text-sm font-bold tracking-wider uppercase text-slate-800 font-serif leading-snug">
-                            {churchName}
-                          </h3>
-                          <p className="text-[10px] sm:text-[11px] font-semibold text-slate-600 uppercase tracking-wider font-serif mt-0.5">
-                            {churchHeaderBranch}
-                          </p>
+                          <div className="flex justify-between items-center text-xs font-mono font-bold" style={{ color: colorAccentBorder }}>
+                            <span>❖</span>
+                            <span>❖</span>
+                          </div>
+                        </div>
+
+                        <div
+                          className="absolute inset-5 border border-dashed rounded-md pointer-events-none z-10"
+                          style={{ borderColor: `${colorAccentBorder}90` }}
+                        />
+                      </>
+                    )}
+
+                    {/* CONTEÚDO PRINCIPAL DO CERTIFICADO CENTRALIZADO */}
+                    <div className="relative z-20 h-full px-10 py-7 flex flex-col justify-between items-center text-center">
+                      {/* CABEÇALHO DO DOCUMENTO: LOGO CENTRALIZADO, CNPJ ABAIXO DO LOGO, NOME E ENDEREÇO */}
+                      <div className="w-full flex flex-col items-center pt-1">
+                        {(() => {
+                          const rawAddr = churchAddress.trim();
+                          const rawBairro = churchBairro.trim();
+                          const rawCity = churchCity.trim();
+                          const formattedBairro = rawBairro
+                            ? /^bairro\b/i.test(rawBairro)
+                              ? rawBairro
+                              : `Bairro ${rawBairro}`
+                            : "";
+                          const parts: string[] = [];
+                          if (rawAddr) parts.push(rawAddr);
+                          if (formattedBairro && !rawAddr.toLowerCase().includes(rawBairro.toLowerCase())) {
+                            parts.push(formattedBairro);
+                          }
+                          if (rawCity && !rawAddr.toLowerCase().includes(rawCity.toLowerCase())) {
+                            parts.push(rawCity);
+                          }
+                          const addressLine = parts.join(" • ");
+                          const logoFilter = resolveImageColorFilter(headerLogoColorMode, headerLogoFilterId);
+
+                          if (headerLayout === "left_logo") {
+                            return (
+                              <div className="w-full max-w-4xl flex items-center justify-center gap-5 pb-2 border-b border-slate-300/80">
+                                {logoUrl ? (
+                                  <div className="shrink-0 flex flex-col items-center justify-center">
+                                    <img
+                                      src={logoUrl}
+                                      alt="Logo da Igreja"
+                                      style={{ height: `${headerLogoSize}px`, filter: logoFilter }}
+                                      className="w-auto object-contain"
+                                    />
+                                    {churchCnpj && (
+                                      <span
+                                        className="font-semibold text-slate-700 font-serif mt-0.5"
+                                        style={{ fontSize: `${Math.max(9, fontSizeHeader - 3)}px` }}
+                                      >
+                                        CNPJ: {churchCnpj}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : null}
+                                <div className="flex flex-col text-left justify-center min-w-0 flex-1">
+                                  <h3
+                                    className="font-bold tracking-wider text-slate-800 font-serif leading-snug"
+                                    style={{ fontSize: `${fontSizeHeader}px` }}
+                                  >
+                                    {churchName}
+                                  </h3>
+                                  {churchHeaderBranch && (
+                                    <p
+                                      className="font-semibold text-slate-700 tracking-wider font-serif mt-0.5"
+                                      style={{ fontSize: `${Math.max(9, fontSizeHeader - 2)}px` }}
+                                    >
+                                      {churchHeaderBranch}
+                                    </p>
+                                  )}
+                                  {addressLine && (
+                                    <p
+                                      className="font-medium text-slate-600 font-serif mt-0.5"
+                                      style={{ fontSize: `${Math.max(9, fontSizeHeader - 3)}px` }}
+                                    >
+                                      {addressLine}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div className="w-full flex flex-col items-center space-y-0.5 pb-2 border-b border-slate-300/80">
+                              {logoUrl && (
+                                <div className="flex items-center justify-center mb-0.5">
+                                  <img
+                                    src={logoUrl}
+                                    alt="Logo da Igreja"
+                                    style={{ height: `${headerLogoSize}px`, filter: logoFilter }}
+                                    className="w-auto object-contain"
+                                  />
+                                </div>
+                              )}
+                              {churchCnpj && (
+                                <p
+                                  className="font-semibold text-slate-700 font-serif tracking-wide"
+                                  style={{ fontSize: `${Math.max(9, fontSizeHeader - 3)}px` }}
+                                >
+                                  CNPJ: {churchCnpj}
+                                </p>
+                              )}
+                              <h3
+                                className="font-bold tracking-widest text-slate-800 font-serif"
+                                style={{ fontSize: `${fontSizeHeader}px` }}
+                              >
+                                {churchName}
+                              </h3>
+                              {churchHeaderBranch && (
+                                <p
+                                  className="font-semibold text-slate-700 tracking-wider font-serif"
+                                  style={{ fontSize: `${Math.max(9, fontSizeHeader - 2)}px` }}
+                                >
+                                  {churchHeaderBranch}
+                                </p>
+                              )}
+                              {addressLine && (
+                                <p
+                                  className="font-medium text-slate-600 font-serif"
+                                  style={{ fontSize: `${Math.max(9, fontSizeHeader - 3)}px` }}
+                                >
+                                  {addressLine}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {/* TÍTULO PRINCIPAL SOLENE */}
+                        <div className="pt-2.5 pb-1 relative text-center w-full">
+                          <h1
+                            className="tracking-wider px-6 py-1 font-bold border-b-2 inline-block"
+                            style={{
+                              fontFamily: fontFamilyTitle,
+                              fontSize: `${fontSizeTitle}px`,
+                              color: colorTitle,
+                              borderColor: colorAccentBorder,
+                              ...getTextEffectStyle("title")
+                            }}
+                          >
+                            {customTitle}
+                          </h1>
                         </div>
                       </div>
-                    ) : (
-                      /* CABEÇALHO CENTRALIZADO TRADICIONAL */
-                      <div className="w-full flex flex-col items-center space-y-1 pb-2 border-b border-slate-300/80">
-                        {logoUrl && (
-                          <div className="flex items-center justify-center mb-1">
-                            <img src={logoUrl} alt="Logo Church" className="h-16 w-auto object-contain filter drop-shadow-xs" />
-                          </div>
-                        )}
-                        <h3 className="text-xs sm:text-sm font-bold tracking-widest uppercase text-slate-800 font-serif">
-                          {churchName}
-                        </h3>
-                        <p className="text-[10px] font-semibold text-slate-600 uppercase tracking-wider font-serif">
-                          {churchHeaderBranch}
-                        </p>
-                      </div>
-                    )}
 
-                    {/* TÍTULO PRINCIPAL SOLENE */}
-                    <div className="pt-3 pb-1 relative text-center w-full">
-                      <h1 
-                        className="uppercase tracking-wider px-6 py-1 font-bold border-b-2 inline-block"
-                        style={{
-                          fontFamily: fontFamilyTitle,
-                          fontSize: `${fontSizeTitle}px`,
-                          color: colorTitle,
-                          borderColor: colorAccentBorder,
-                          ...getTextEffectStyle("title")
-                        }}
-                      >
-                        {customTitle}
-                      </h1>
-                    </div>
-                  </div>
+                      {/* CORPO DO CERTIFICADO */}
+                      {(() => {
+                        const activeCandidateName = batchOverride ? batchOverride.candidateName : candidateName;
+                        const activeSpouseName = batchOverride ? (batchOverride.spouseName ?? "") : spouseName;
+                        const activeRole = batchOverride ? (batchOverride.candidateRole ?? "") : candidateRole;
+                        const activeFatherName = batchOverride ? (batchOverride.fatherName ?? "") : fatherName;
+                        const activeMotherName = batchOverride ? (batchOverride.motherName ?? "") : motherName;
+                        const activeBirthDate = batchOverride ? (batchOverride.candidateBirthDate ?? "") : candidateBirthDate;
+                        const activeCustomText = batchOverride ? batchOverride.customText : customText;
 
-                  {/* CORPO DO CERTIFICADO / CARTA */}
-                  <div className="w-full max-w-3xl my-auto px-4 space-y-3">
-                    <p 
-                      className="text-xs sm:text-sm leading-relaxed text-slate-700 italic"
-                      style={{ fontFamily: fontFamilyBody }}
-                    >
-                      {introPhrase}
-                    </p>
+                        const displayTitleName =
+                          docType === "casamento"
+                            ? activeSpouseName.trim()
+                              ? `${activeCandidateName || "Noivo(a) 1"} & ${activeSpouseName}`
+                              : activeCandidateName || "Nome dos Cônjuges"
+                            : activeCandidateName || "Nome do Candidato(a)";
 
-                    {/* NOME DO CANDIDATO EM DESTAQUE NOBRE */}
-                    <div className="py-2 border-b border-t border-slate-300/80">
-                      <h2 
-                        className="uppercase tracking-wide text-center"
-                        style={{
-                          fontFamily: fontFamilyName,
-                          fontSize: `${fontSizeName}px`,
-                          color: colorName,
-                          ...getTextEffectStyle("name")
-                        }}
-                      >
-                        {candidateName || "NOME DO CANDIDATO(A)"}
-                      </h2>
-                      {candidateRole && (
-                        <p className="text-xs font-bold text-slate-600 uppercase tracking-widest mt-1 font-serif">
-                          {candidateRole}
-                        </p>
-                      )}
-                    </div>
+                        return (
+                          <div className="w-full max-w-3xl my-auto px-4 space-y-2.5">
+                            <p
+                              className="leading-relaxed text-slate-700 italic"
+                              style={{ fontFamily: fontFamilyBody, fontSize: `${fontSizeIntro}px` }}
+                            >
+                              {introPhrase}
+                            </p>
 
-                    {/* TEXTO EXPLICATIVO DO CORPO DO CERTIFICADO */}
-                    <p 
-                      className="leading-relaxed text-justify sm:text-center"
-                      style={{
-                        fontFamily: fontFamilyBody,
-                        fontSize: `${fontSizeBody}px`,
-                        color: colorBody
-                      }}
-                    >
-                      {customText}
-                    </p>
+                            {/* NOME DO CANDIDATO / CASAL EM DESTAQUE NOBRE */}
+                            <div className="py-2 border-b border-t border-slate-300/80">
+                              <h2
+                                className="tracking-wide text-center"
+                                style={{
+                                  fontFamily: fontFamilyName,
+                                  fontSize: `${fontSizeName}px`,
+                                  color: colorName,
+                                  ...getTextEffectStyle("name")
+                                }}
+                              >
+                                {displayTitleName}
+                              </h2>
+                              {activeRole.trim() && (
+                                <p
+                                  className="font-bold text-slate-600 tracking-widest mt-1 font-serif"
+                                  style={{ fontSize: `${Math.max(10, fontSizeDetails)}px` }}
+                                >
+                                  {activeRole}
+                                </p>
+                              )}
+                            </div>
 
-                    {/* Detalhes de Filiação & Nascimento */}
-                    {(fatherName || motherName || candidateBirthDate) && (
-                      <p className="text-xs font-bold text-slate-800 uppercase tracking-wide font-serif">
-                        {(fatherName || motherName) && `Filho(a) de: ${fatherName || "—"} ${motherName ? `e ${motherName}` : ""}`}
-                        {candidateBirthDate && ` • Nascido(a) em: ${formatDateBR(candidateBirthDate)}`}
-                      </p>
-                    )}
+                            {/* TEXTO EXPLICATIVO DO CORPO DO CERTIFICADO */}
+                            <p
+                              className="leading-relaxed text-justify sm:text-center"
+                              style={{
+                                fontFamily: fontFamilyBody,
+                                fontSize: `${fontSizeBody}px`,
+                                color: colorBody
+                              }}
+                            >
+                              {activeCustomText}
+                            </p>
 
-                    {/* Registro Eclesiástico e Pastor Celebrante */}
-                    {(bookNumber || pageNumber || recordNumber || celebrantPastor) && (
-                      <div className="text-[10px] font-semibold text-slate-600 uppercase tracking-wider font-mono flex items-center justify-center gap-2 flex-wrap">
-                        {bookNumber && <span>LIVRO: {bookNumber}</span>}
-                        {pageNumber && <span>• FOLHA: {pageNumber}</span>}
-                        {recordNumber && <span>• TERMO Nº: {recordNumber}</span>}
-                        {celebrantPastor && <span>• CELEBRANTE: {celebrantPastor}</span>}
-                      </div>
-                    )}
+                            {/* Detalhes de Filiação (Exclusivo para Apresentação de Criança) */}
+                            {docType === "apresentacao" && (activeFatherName || activeMotherName) && (
+                              <p
+                                className="font-bold text-slate-800 tracking-wide font-serif"
+                                style={{ fontSize: `${fontSizeDetails}px` }}
+                              >
+                                {`Filho(a) de: ${activeFatherName || "—"} ${activeMotherName ? `e ${activeMotherName}` : ""}`}
+                              </p>
+                            )}
 
-                    {/* VERSÍCULO BÍBLICO BORDADO */}
-                    {customVerse && (
-                      <div 
-                        className="p-2.5 rounded-lg border text-xs italic text-slate-800 max-w-2xl mx-auto shadow-2xs font-serif"
-                        style={{
-                          backgroundColor: "rgba(255,255,255,0.6)",
-                          borderColor: `${colorAccentBorder}60`
-                        }}
-                      >
-                        {customVerse}
-                      </div>
-                    )}
-                  </div>
+                            {hasManualBodyEdit && !batchOverride && (
+                              <p
+                                className="font-semibold text-slate-700 font-serif"
+                                style={{ fontSize: `${fontSizeDetails}px` }}
+                              >
+                                {docType === "batismo" && `Data do Batismo: ${formatDateBR(eventDate)}`}
+                                {docType === "apresentacao" && `Data de Nascimento: ${activeBirthDate ? formatDateBR(activeBirthDate) : "____/____/________"} • Data da Apresentação: ${formatDateBR(eventDate)}`}
+                                {docType === "membrasia" && `Data de Ingresso / Registro: ${formatDateBR(eventDate)}`}
+                                {docType === "consagracao" && `Data da Consagração: ${formatDateBR(eventDate)}`}
+                                {docType === "casamento" && `Data da Bênção Matrimonial: ${formatDateBR(eventDate)}`}
+                                {docType === "curso" && `Data de Conclusão: ${formatDateBR(eventDate)}`}
+                              </p>
+                            )}
 
-                  {/* RODAPÉ DO CERTIFICADO: LOCAL, DATA, SELO DOURADO 3D & ASSINATURAS DOS PARÂMETROS */}
-                  <div className="w-full pt-3 border-t border-slate-300/80 flex items-end justify-between px-4 text-xs">
-                    
-                    {/* LOCAL E DATA */}
-                    <div className="text-left font-serif text-slate-700">
-                      <p className="font-semibold text-[11px]">{eventLocation},</p>
-                      <p className="font-bold text-slate-900 text-xs">{formatDateBR(eventDate)}</p>
-                    </div>
-
-                    {/* SELO DOURADO DE RELEVO 3D / FITAS */}
-                    {sealType !== "none" && (
-                      <div className="flex flex-col items-center justify-center my-auto">
-                        {sealType === "gold_3d" && (
-                          <div className="w-16 h-16 rounded-full bg-gradient-to-br from-amber-400 via-amber-500 to-amber-700 text-white shadow-lg flex flex-col items-center justify-center border-2 border-amber-200 text-[8.5px] font-black uppercase tracking-tighter p-1 text-center">
-                            <Award className="w-5 h-5 mb-0.5 text-amber-200" />
-                            <span>AUTÊNTICO</span>
-                            <span className="text-[7px] text-amber-100 font-mono">OBPC</span>
+                        {/* Pastor Celebrante (Opcional) */}
+                        {celebrantPastor && (
+                          <div
+                            className="font-semibold text-slate-600 tracking-wider font-serif flex items-center justify-center"
+                            style={{ fontSize: `${Math.max(9, fontSizeDetails - 1)}px` }}
+                          >
+                            <span>Celebrante: {celebrantPastor}</span>
                           </div>
                         )}
 
-                        {sealType === "red_ribbon" && (
-                          <div className="w-16 h-16 rounded-full bg-gradient-to-br from-red-600 via-rose-700 to-red-900 text-white shadow-lg flex flex-col items-center justify-center border-2 border-amber-300 text-[8.5px] font-black uppercase tracking-tighter p-1 text-center relative">
-                            <Award className="w-5 h-5 mb-0.5 text-amber-300" />
-                            <span>SELO OFICIAL</span>
-                            <div className="absolute -bottom-2 w-10 h-3 bg-red-800 rounded-xs border-t border-amber-300 shadow-xs" />
-                          </div>
-                        )}
-
-                        {sealType === "silver_badge" && (
-                          <div className="w-16 h-16 rounded-full bg-gradient-to-br from-slate-300 via-slate-400 to-slate-600 text-slate-950 shadow-lg flex flex-col items-center justify-center border-2 border-white text-[8.5px] font-black uppercase tracking-tighter p-1 text-center">
-                            <ShieldCheck className="w-5 h-5 mb-0.5 text-slate-900" />
-                            <span>REGISTRADO</span>
-                          </div>
-                        )}
-
-                        {sealType === "emerald_seal" && (
-                          <div className="w-16 h-16 rounded-full bg-gradient-to-br from-emerald-500 via-emerald-600 to-teal-800 text-white shadow-lg flex flex-col items-center justify-center border-2 border-emerald-200 text-[8.5px] font-black uppercase tracking-tighter p-1 text-center">
-                            <Award className="w-5 h-5 mb-0.5 text-emerald-200" />
-                            <span>COMUNHÃO</span>
+                        {/* VERSÍCULO BÍBLICO BORDADO */}
+                        {customVerse && (
+                          <div
+                            className="p-2 rounded-lg border italic text-slate-800 max-w-2xl mx-auto shadow-2xs font-serif"
+                            style={{
+                              backgroundColor: "rgba(255,255,255,0.6)",
+                              borderColor: `${colorAccentBorder}60`,
+                              fontSize: `${fontSizeDetails}px`
+                            }}
+                          >
+                            {customVerse}
                           </div>
                         )}
                       </div>
-                    )}
+                        );
+                      })()}
 
-                    {/* ASSINATURAS VINDAS DIRETO DOS PARÂMETROS DA IGREJA */}
-                    <div className="flex items-center gap-6 sm:gap-10">
-                      {/* Assinante 1 (Pastor) */}
-                      <div className="flex flex-col items-center text-center">
-                        <div className="w-36 sm:w-44 border-b border-slate-800 mb-1 flex items-end justify-center min-h-[36px]">
-                          {includeDigitalSignatures && pastorSignatureUrl ? (
-                            <img src={pastorSignatureUrl} alt="Assinatura Pastor" className="h-10 mx-auto object-contain mb-0.5 max-w-[140px]" />
-                          ) : (
-                            <div className="h-6" />
-                          )}
+                      {/* RODAPÉ DO CERTIFICADO: ASSINATURAS CENTRALIZADAS HORIZONTALMENTE */}
+                      <div className="w-full pt-3 border-t border-slate-300/80 flex items-end justify-center gap-12 sm:gap-20 px-4 text-xs">
+                        {/* Assinante 1 (Pastor) */}
+                        <div className="flex flex-col items-center text-center">
+                          <div className="w-44 sm:w-52 border-b border-slate-800 mb-1 flex items-end justify-center min-h-[38px]">
+                            {includeDigitalSignatures && pastorSignatureUrl ? (
+                              <img src={pastorSignatureUrl} alt="Assinatura Pastor" className="h-10 mx-auto object-contain mb-0.5 max-w-[150px]" />
+                            ) : (
+                              <div className="h-6" />
+                            )}
+                          </div>
+                          <span
+                            className="font-bold text-slate-900 font-serif"
+                            style={{ fontSize: `${fontSizeSignatures}px` }}
+                          >
+                            {pastorName}
+                          </span>
+                          <span
+                            className="font-semibold text-slate-600 font-serif"
+                            style={{ fontSize: `${Math.max(8, fontSizeSignatures - 2)}px` }}
+                          >
+                            {pastorTitle}
+                          </span>
                         </div>
-                        <span className="font-bold text-slate-900 text-[11px] font-serif">{pastorName}</span>
-                        <span className="text-[9px] font-semibold text-slate-600 uppercase font-serif">{pastorTitle}</span>
-                      </div>
 
-                      {/* Assinante 2 (Secretário) */}
-                      <div className="flex flex-col items-center text-center">
-                        <div className="w-36 sm:w-44 border-b border-slate-800 mb-1 flex items-end justify-center min-h-[36px]">
-                          {includeDigitalSignatures && secSignatureUrl ? (
-                            <img src={secSignatureUrl} alt="Assinatura Secretária" className="h-10 mx-auto object-contain mb-0.5 max-w-[140px]" />
-                          ) : (
-                            <div className="h-6" />
-                          )}
+                        {/* EMBLEMA OPCIONAL CENTRAL ENTRE AS ASSINATURAS */}
+                        {sealType !== "none" && (
+                          <div className="flex flex-col items-center justify-center my-auto">
+                            {sealType === "red_ribbon" && (
+                              <div className="w-16 h-16 rounded-full bg-gradient-to-br from-red-600 via-rose-700 to-red-900 text-white shadow-lg flex flex-col items-center justify-center border-2 border-amber-300 text-[8.5px] font-black uppercase tracking-tighter p-1 text-center relative">
+                                <Award className="w-5 h-5 mb-0.5 text-amber-300" />
+                                <span>SELO OFICIAL</span>
+                                <div className="absolute -bottom-2 w-10 h-3 bg-red-800 rounded-xs border-t border-amber-300 shadow-xs" />
+                              </div>
+                            )}
+
+                            {sealType === "silver_badge" && (
+                              <div className="w-16 h-16 rounded-full bg-gradient-to-br from-slate-300 via-slate-400 to-slate-600 text-slate-950 shadow-lg flex flex-col items-center justify-center border-2 border-white text-[8.5px] font-black uppercase tracking-tighter p-1 text-center">
+                                <ShieldCheck className="w-5 h-5 mb-0.5 text-slate-900" />
+                                <span>OFICIAL</span>
+                              </div>
+                            )}
+
+                            {sealType === "emerald_seal" && (
+                              <div className="w-16 h-16 rounded-full bg-gradient-to-br from-emerald-500 via-emerald-600 to-teal-800 text-white shadow-lg flex flex-col items-center justify-center border-2 border-emerald-200 text-[8.5px] font-black uppercase tracking-tighter p-1 text-center">
+                                <Award className="w-5 h-5 mb-0.5 text-emerald-200" />
+                                <span>COMUNHÃO</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Assinante 2 (Secretário) */}
+                        <div className="flex flex-col items-center text-center">
+                          <div className="w-44 sm:w-52 border-b border-slate-800 mb-1 flex items-end justify-center min-h-[38px]">
+                            {includeDigitalSignatures && secSignatureUrl ? (
+                              <img src={secSignatureUrl} alt="Assinatura Secretária" className="h-10 mx-auto object-contain mb-0.5 max-w-[150px]" />
+                            ) : (
+                              <div className="h-6" />
+                            )}
+                          </div>
+                          <span
+                            className="font-bold text-slate-900 font-serif"
+                            style={{ fontSize: `${fontSizeSignatures}px` }}
+                          >
+                            {secName}
+                          </span>
+                          <span
+                            className="font-semibold text-slate-600 font-serif"
+                            style={{ fontSize: `${Math.max(8, fontSizeSignatures - 2)}px` }}
+                          >
+                            {secTitle}
+                          </span>
                         </div>
-                        <span className="font-bold text-slate-900 text-[11px] font-serif">{secName}</span>
-                        <span className="text-[9px] font-semibold text-slate-600 uppercase font-serif">{secTitle}</span>
                       </div>
                     </div>
-
                   </div>
-                </div>
               </div>
             </div>
           </div>
 
+        </div>
         </div>
 
         {/* Rodapé do Modal */}

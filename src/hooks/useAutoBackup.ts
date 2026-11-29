@@ -1,11 +1,14 @@
 import { useEffect, useRef } from 'react';
 import { getBackupConfig, shouldRunAutoBackup, runScheduledBackup } from '@/services/backupService';
+import { isDemoSession } from '@/lib/demoSandbox';
 import { toast } from 'sonner';
 
 export function useAutoBackup() {
   const isRunningRef = useRef(false);
 
   useEffect(() => {
+    if (isDemoSession()) return;
+
     // Check after app initialization (10s delay to prioritize UI responsiveness)
     const initialTimer = setTimeout(async () => {
       await checkAndRunAutoBackup();
@@ -23,7 +26,7 @@ export function useAutoBackup() {
   }, []);
 
   const checkAndRunAutoBackup = async () => {
-    if (isRunningRef.current) return;
+    if (isDemoSession() || isRunningRef.current) return;
 
     try {
       const config = await getBackupConfig();

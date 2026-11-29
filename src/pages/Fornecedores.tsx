@@ -11,7 +11,7 @@ import { Plus, Search, Edit, Trash2, Building2, ShoppingBag, MapPin, Phone, Mail
 import { toast } from "sonner";
 import { isValidCPFOrCNPJ } from "@/lib/validators";
 import { db } from "@/lib/firebase";
-import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, getDocs } from "firebase/firestore";
+import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, getDocs } from "@/lib/sandboxFirestore";
 import { TablePagination } from "@/components/ui/table-pagination";
 import { logCriticalError } from "@/lib/errorLogger";
 

@@ -46,9 +46,20 @@ export function EscalaSemanalWhatsAppModal({
   const [copied, setCopied] = useState(false);
   const [groupPhone, setGroupPhone] = useState("");
 
+  const [configVersion, setConfigVersion] = useState(0);
+  React.useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
   const churchLeadership = useMemo(() => {
     return getChurchLeadershipConfig(branchId);
-  }, [branchId]);
+  }, [branchId, isOpen, configVersion]);
 
   // Identifica a semana atual (segunda a domingo)
   const defaultWeekLabel = useMemo(() => {
@@ -75,7 +86,7 @@ export function EscalaSemanalWhatsAppModal({
   // Monta a mensagem padrão bem estruturada
   const generateDefaultMessage = () => {
     const churchName = churchLeadership.church.name || "Igreja Evangélica Pentecostal O Brasil para Cristo";
-    const pastorName = churchLeadership.pastor.name || "Carlito Carvalho Rodrigues";
+    const pastorName = churchLeadership.pastor.name || "Pastor Titular";
 
     return `🕊️ *ESCALA SEMANAL DE MINISTÉRIOS* 📖
 *${churchName.toUpperCase()}*

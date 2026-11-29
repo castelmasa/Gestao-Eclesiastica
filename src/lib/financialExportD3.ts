@@ -2,7 +2,8 @@ import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { getRegisteredChurchLogo, drawChurchLogoInPdf } from "@/lib/churchLogoHelper";
+import { getRegisteredChurchLogo, drawChurchLogoInPdf, isFallbackDefaultLogo } from "@/lib/churchLogoHelper";
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 
 export interface D3ExportMonthlyItem {
   monthIndex: number;
@@ -50,6 +51,7 @@ export interface D3ExportOptions {
   totals: D3ExportTotals;
   transactions: D3ExportTransaction[];
   selectedYear: string;
+  branchId?: string;
   branchName: string;
   churchInfo?: {
     nome?: string;
@@ -57,7 +59,9 @@ export interface D3ExportOptions {
     cidade?: string;
     cnpj?: string;
     pastorTitular?: string;
+    pastorSignatureUrl?: string;
     tesoureiro1?: string;
+    tesoureiro1SignatureUrl?: string;
     logoDataUrl?: string;
   };
   mainChartSvg?: SVGSVGElement | null;
@@ -306,6 +310,7 @@ export async function exportD3FinancialReportToPdf(options: D3ExportOptions): Pr
     categoryBreakdown,
     totals,
     selectedYear,
+    branchId,
     branchName,
     churchInfo,
     mainChartSvg,
@@ -335,10 +340,14 @@ export async function exportD3FinancialReportToPdf(options: D3ExportOptions): Pr
   doc.setFillColor(15, 23, 42); // Slate 900
   doc.rect(margin, y, pageWidth - 2 * margin, 24, "F");
 
-  const churchLogo = churchInfo?.logoDataUrl || getRegisteredChurchLogo();
+  const rawLogo = churchInfo?.logoDataUrl;
+  const churchLogo =
+    rawLogo && !isFallbackDefaultLogo(rawLogo)
+      ? rawLogo
+      : getRegisteredChurchLogo(branchId);
   let headerTextX = margin + 6;
   if (churchLogo) {
-    const added = drawChurchLogoInPdf(doc, churchLogo, margin + 2, y + 2, 20, 20);
+    const added = drawChurchLogoInPdf(doc, churchLogo, margin + 2, y + 2, 20, 20, branchId);
     if (added) {
       headerTextX = margin + 26;
     }
@@ -541,16 +550,6 @@ export async function exportD3FinancialReportToPdf(options: D3ExportOptions): Pr
     y += donutH + 6;
   }
 
-  // Rodapé da Página 1
-  doc.setFontSize(7.5);
-  doc.setFont("helvetica", "normal");
-  doc.setTextColor(148, 163, 184);
-  doc.text(
-    `Relatório Financeiro D3 | Página 1 de 2 | Emitido via Sistema de Gestão de Igrejas`,
-    margin,
-    pageHeight - 8
-  );
-
   // ================= PÁGINA 2: TABELA MENSAL CONSOLIDADA E ASSINATURAS =================
   doc.addPage();
   let yP2 = 14;
@@ -598,7 +597,8 @@ export async function exportD3FinancialReportToPdf(options: D3ExportOptions): Pr
 
   autoTable(doc, {
     startY: yP2,
-    margin: { left: margin, right: margin },
+    margin: { top: 18, left: margin, right: margin, bottom: 20 },
+    rowPageBreak: "avoid",
     head: [["Mês", "Receitas (R$)", "Despesas (R$)", "Saldo Líquido", "Comprometimento", "Status"]],
     body: tableRows,
     theme: "striped",
@@ -631,7 +631,11 @@ export async function exportD3FinancialReportToPdf(options: D3ExportOptions): Pr
   });
 
   const finalTableY = (doc as any).lastAutoTable?.finalY || 160;
-  yP2 = finalTableY + 12;
+  yP2 = finalTableY + 10;
+  if (yP2 + 54 > pageHeight - 16) {
+    doc.addPage();
+    yP2 = 20;
+  }
 
   // Quadro de Conclusão Financeira
   doc.setFillColor(248, 250, 252);
@@ -653,10 +657,28 @@ export async function exportD3FinancialReportToPdf(options: D3ExportOptions): Pr
 
   yP2 += 36;
 
-  // Assinaturas Oficiais
+  // Assinaturas Oficiais (sempre buscando de Parâmetros quando não informado)
+  const leadership = getChurchLeadershipConfig(branchId);
+  const pastorName = churchInfo?.pastorTitular?.trim() || leadership.pastor.name?.trim() || "Pastor Presidente / Titular";
+  const tesoureiroName = churchInfo?.tesoureiro1?.trim() || leadership.tesoureiro.name?.trim() || "1º Tesoureiro(a) Geral";
+  const pastorSig = churchInfo?.pastorSignatureUrl || leadership.pastor.signatureUrl || "";
+  const tesoureiroSig = churchInfo?.tesoureiro1SignatureUrl || leadership.tesoureiro.signatureUrl || "";
+
   const sigWidth = 72;
   const sigX1 = margin + 12;
   const sigX2 = pageWidth - margin - sigWidth - 12;
+
+  const drawImgIfPresent = (url: string, centerX: number, lineY: number) => {
+    if (!url || !url.startsWith("data:image")) return;
+    try {
+      const fmt = url.includes("jpeg") || url.includes("jpg") ? "JPEG" : "PNG";
+      doc.addImage(url, fmt, centerX - 18, lineY - 12, 36, 11, undefined, "FAST");
+    } catch {
+      // ignore invalid image
+    }
+  };
+  drawImgIfPresent(pastorSig, sigX1 + sigWidth / 2, yP2);
+  drawImgIfPresent(tesoureiroSig, sigX2 + sigWidth / 2, yP2);
 
   doc.setDrawColor(100, 116, 139);
   doc.line(sigX1, yP2, sigX1 + sigWidth, yP2);
@@ -665,23 +687,28 @@ export async function exportD3FinancialReportToPdf(options: D3ExportOptions): Pr
   doc.setFont("helvetica", "bold");
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(churchInfo?.pastorTitular || "Pastor Presidente / Titular", sigX1 + sigWidth / 2, yP2 + 5, { align: "center" });
-  doc.text(churchInfo?.tesoureiro1 || "Tesoureiro Responsável", sigX2 + sigWidth / 2, yP2 + 5, { align: "center" });
+  doc.text(pastorName.toUpperCase(), sigX1 + sigWidth / 2, yP2 + 5, { align: "center", maxWidth: sigWidth });
+  doc.text(tesoureiroName.toUpperCase(), sigX2 + sigWidth / 2, yP2 + 5, { align: "center", maxWidth: sigWidth });
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7);
   doc.setTextColor(100, 116, 139);
-  doc.text("Liderança Eclesiástica", sigX1 + sigWidth / 2, yP2 + 9, { align: "center" });
-  doc.text("Diretoria Financeira", sigX2 + sigWidth / 2, yP2 + 9, { align: "center" });
+  doc.text("Pastor Presidente / Titular", sigX1 + sigWidth / 2, yP2 + 9, { align: "center" });
+  doc.text("1º Tesoureiro(a) Geral", sigX2 + sigWidth / 2, yP2 + 9, { align: "center" });
 
-  // Rodapé da Página 2
-  doc.setFontSize(7.5);
-  doc.setTextColor(148, 163, 184);
-  doc.text(
-    `Relatório Financeiro D3 | Página 2 de 2 | Emitido via Sistema de Gestão de Igrejas`,
-    margin,
-    pageHeight - 8
-  );
+  // Rodapé dinâmico em todas as páginas
+  const totalPages = doc.getNumberOfPages();
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+    doc.setFontSize(7.5);
+    doc.setFont("helvetica", "normal");
+    doc.setTextColor(148, 163, 184);
+    doc.text(
+      `Relatório Financeiro D3 | Página ${i} de ${totalPages} | Emitido via Sistema de Gestão de Igrejas`,
+      margin,
+      pageHeight - 8
+    );
+  }
 
   const cleanBranch = branchName.replace(/[^a-zA-Z0-9]/g, "_");
   const fileName = `Relatorio_Financeiro_D3_${selectedYear}_${cleanBranch}.pdf`;

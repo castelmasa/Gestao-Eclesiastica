@@ -42,6 +42,8 @@ import {
 import { toast } from "sonner";
 import jsPDF from "jspdf";
 import { toPng } from "html-to-image";
+import { useBranch } from "@/contexts/BranchContext";
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 
 export interface EbdTeacher {
   id: string;
@@ -189,6 +191,27 @@ export function EbdManagerModal({
   activeBranchName = "Sede",
   churchData
 }: EbdManagerModalProps) {
+  const { activeBranch, branches } = useBranch();
+  const [configVersion, setConfigVersion] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
+  const leadership = useMemo(
+    () => getChurchLeadershipConfig(activeBranch, branches),
+    [activeBranch, branches, isOpen, configVersion]
+  );
+
+  const pastorDisplayName = leadership.pastor.name || churchData?.pastorTitular || "Pastor Titular / Presidente";
+  const pastorSignatureUrl = leadership.pastor.signatureUrl || churchData?.pastorSignatureUrl || "";
+
   const [activeTab, setActiveTab] = useState<"chamada" | "relatorio" | "classes">("chamada");
   const [classesSubTab, setClassesSubTab] = useState<"classes" | "professores">("classes");
 
@@ -1750,7 +1773,7 @@ _Enviado pelo Sistema de Gestão Eclesiástica_`;
             </table>
 
             {/* Assinaturas */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "24mm", marginTop: "24mm", textAlign: "center", fontSize: "10px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "24mm", marginTop: "20mm", textAlign: "center", fontSize: "10px", alignItems: "end" }}>
               <div>
                 <div style={{ borderTop: "1px solid #334155", paddingTop: "5px", fontWeight: "bold" }}>
                   Superintendente da EBD
@@ -1758,10 +1781,13 @@ _Enviado pelo Sistema de Gestão Eclesiástica_`;
                 <div style={{ fontSize: "8.5px", color: "#64748b" }}>Direção de Ensino Dominical</div>
               </div>
               <div>
-                <div style={{ borderTop: "1px solid #334155", paddingTop: "5px", fontWeight: "bold" }}>
-                  Pastor Titular / Presidente
+                {pastorSignatureUrl && (
+                  <img src={pastorSignatureUrl} alt="Assinatura Pastor" style={{ height: "38px", width: "auto", objectFit: "contain", margin: "0 auto 4px auto", display: "block" }} />
+                )}
+                <div style={{ borderTop: "1px solid #334155", paddingTop: "5px", fontWeight: "bold", textTransform: "uppercase" }}>
+                  {pastorDisplayName}
                 </div>
-                <div style={{ fontSize: "8.5px", color: "#64748b" }}>Visto Pastoral Eclesiástico</div>
+                <div style={{ fontSize: "8.5px", color: "#64748b" }}>Pastor Titular / Presidente • Visto Pastoral</div>
               </div>
             </div>
           </div>

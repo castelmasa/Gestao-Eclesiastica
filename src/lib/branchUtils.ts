@@ -42,7 +42,7 @@ export function isSedeBranch(branchIdOrName?: string | null, branches: Branch[] 
  * Retorna o nome amigável de exibição da congregação
  */
 export function getBranchDisplayName(branchId?: string | null, branches: Branch[] = []): string {
-  if (!branchId || branchId === "all") return "Todas as Filiais";
+  if (!branchId || branchId === "all") return "Sede + Todas as Congregações";
   
   const found = branches.find(b => 
     b.id === branchId || 

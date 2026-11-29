@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react"
+import React, { useState, useMemo, useEffect } from "react"
 import {
   Dialog,
   DialogContent,
@@ -27,6 +27,8 @@ import {
 import jsPDF from "jspdf"
 import autoTable from "jspdf-autotable"
 import { toast } from "sonner"
+import { drawChurchLogoInPdf, getRegisteredChurchLogo, isFallbackDefaultLogo } from "@/lib/churchLogoHelper"
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper"
 
 interface SecretariaPdfExportModalProps {
   isOpen: boolean
@@ -58,6 +60,7 @@ export function SecretariaPdfExportModal({
   const [includeStats, setIncludeStats] = useState<boolean>(true)
   const [includeSignatures, setIncludeSignatures] = useState<boolean>(true)
   const [paperOrientation, setPaperOrientation] = useState<"portrait" | "landscape">("portrait")
+  const [sortOrder, setSortOrder] = useState<"nome-asc" | "nome-desc" | "cargo-asc" | "status-asc" | "nascimento-asc" | "batismo-desc">("nome-asc")
 
   // Colunas selecionadas para exibição
   const [columns, setColumns] = useState({
@@ -104,8 +107,33 @@ export function SecretariaPdfExportModal({
       }
 
       return true
+    }).sort((a, b) => {
+      const nameA = (a.name || a.nome || "").trim()
+      const nameB = (b.name || b.nome || "").trim()
+      if (sortOrder === "nome-desc") {
+        return nameB.localeCompare(nameA, "pt-BR", { sensitivity: "base" })
+      }
+      if (sortOrder === "cargo-asc") {
+        const cmp = (a.cargo || a.role || "Membro").localeCompare(b.cargo || b.role || "Membro", "pt-BR", { sensitivity: "base" })
+        return cmp !== 0 ? cmp : nameA.localeCompare(nameB, "pt-BR", { sensitivity: "base" })
+      }
+      if (sortOrder === "status-asc") {
+        const cmp = (a.status || "Ativo").localeCompare(b.status || "Ativo", "pt-BR", { sensitivity: "base" })
+        return cmp !== 0 ? cmp : nameA.localeCompare(nameB, "pt-BR", { sensitivity: "base" })
+      }
+      if (sortOrder === "nascimento-asc") {
+        const dateA = a.dataNascimento || a.birthDate || "9999-99-99"
+        const dateB = b.dataNascimento || b.birthDate || "9999-99-99"
+        return dateA.localeCompare(dateB)
+      }
+      if (sortOrder === "batismo-desc") {
+        const dateA = a.dataBatismoAguas || a.dataBatismo || ""
+        const dateB = b.dataBatismoAguas || b.dataBatismo || ""
+        return dateB.localeCompare(dateA)
+      }
+      return nameA.localeCompare(nameB, "pt-BR", { sensitivity: "base" })
     })
-  }, [members, filterStatus, filterBaptism, filterRole, selectedBranch])
+  }, [members, filterStatus, filterBaptism, filterRole, selectedBranch, sortOrder])
 
   // Estatísticas calculadas
   const stats = useMemo(() => {
@@ -119,12 +147,37 @@ export function SecretariaPdfExportModal({
     return { total, ativos, inativos, batizados, homens, mulheres }
   }, [exportMembers])
 
-  const churchName = churchData?.razaoSocial || churchData?.nome || "IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO"
-  const churchSubtitle = churchData?.sigla || "2ª CONGREGAÇÃO DE VALPARAÍSO - SP | SECRETARIA GERAL"
-  const churchAddress = churchData?.endereco || "Rua Bartolomeu Bueno, 629 - Valparaíso - SP"
-  const churchCnpj = churchData?.cnpj || "43.832.227/0001-44"
-  const pastorName = churchData?.pastorTitular || "Pr. Titular"
-  const secretarioName = churchData?.secretario1 || churchData?.secretario || "1º Secretário(a)"
+  const [configVersion, setConfigVersion] = useState(0)
+  useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1)
+    window.addEventListener("churchConfigUpdated", refresh)
+    window.addEventListener("storage", refresh)
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh)
+      window.removeEventListener("storage", refresh)
+    }
+  }, [])
+
+  const targetBranchId = selectedBranch !== "all" ? selectedBranch : activeBranch
+  const leadership = useMemo(
+    () => getChurchLeadershipConfig(targetBranchId, branches),
+    [targetBranchId, branches, isOpen, configVersion]
+  )
+
+  const churchName = leadership.church.name || churchData?.razaoSocial || churchData?.nome || "IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO"
+  const churchSubtitle = churchData?.sigla || "SECRETARIA GERAL"
+  const churchAddress = leadership.church.address || churchData?.endereco || "Rua Bartolomeu Bueno, 629 - Valparaíso - SP"
+  const churchCnpj = leadership.church.cnpj || churchData?.cnpj || "43.832.227/0001-44"
+  const pastorName = leadership.pastor.name || churchData?.pastorTitular || "Pastor Presidente / Titular"
+  const pastorSignatureUrl = leadership.pastor.signatureUrl || churchData?.pastorSignatureUrl || ""
+  const secretarioName = leadership.secretaria.name || churchData?.secretario1 || churchData?.secretario || "1º Secretário(a)"
+  const secretarioSignatureUrl = leadership.secretaria.signatureUrl || churchData?.secretario1SignatureUrl || ""
+
+  const resolvedLogo =
+    leadership.church.logoUrl ||
+    (churchData?.logoDataUrl && !isFallbackDefaultLogo(churchData.logoDataUrl)
+      ? churchData.logoDataUrl
+      : getRegisteredChurchLogo(selectedBranch))
 
   // 1. GERAÇÃO DIRETA DE PDF VIA JSPDF + AUTOTABLE
   const handleDownloadPDF = () => {
@@ -143,19 +196,23 @@ export function SecretariaPdfExportModal({
       const pageWidth = doc.internal.pageSize.getWidth()
       const pageHeight = doc.internal.pageSize.getHeight()
 
-      // Header Timbre
+      // Header Timbre com Logo dos Parâmetros
       doc.setFillColor(30, 41, 59) // Slate escuro elegante
       doc.rect(14, 12, pageWidth - 28, 22, "F")
+
+      const addedLogo = drawChurchLogoInPdf(doc, resolvedLogo, 17, 14, 18, 18, selectedBranch)
+      const headerCenterX = addedLogo ? (pageWidth + 24) / 2 : pageWidth / 2
+      const maxHeaderW = pageWidth - (addedLogo ? 56 : 36)
 
       doc.setTextColor(255, 255, 255)
       doc.setFont("helvetica", "bold")
       doc.setFontSize(12)
-      doc.text(churchName.toUpperCase(), pageWidth / 2, 19, { align: "center" })
+      doc.text(churchName.toUpperCase(), headerCenterX, 19, { align: "center", maxWidth: maxHeaderW })
 
       doc.setFont("helvetica", "normal")
       doc.setFontSize(8.5)
-      doc.text(`${churchSubtitle} • CNPJ: ${churchCnpj}`, pageWidth / 2, 25, { align: "center" })
-      doc.text(churchAddress, pageWidth / 2, 30, { align: "center" })
+      doc.text(`${churchSubtitle} • CNPJ: ${churchCnpj}`, headerCenterX, 25, { align: "center", maxWidth: maxHeaderW })
+      doc.text(churchAddress, headerCenterX, 30, { align: "center", maxWidth: maxHeaderW })
 
       // Título do Relatório
       doc.setTextColor(15, 23, 42)
@@ -244,7 +301,8 @@ export function SecretariaPdfExportModal({
         alternateRowStyles: {
           fillColor: [248, 250, 252],
         },
-        margin: { left: 14, right: 14, bottom: includeSignatures ? 38 : 18 },
+        rowPageBreak: "avoid",
+        margin: { top: 20, left: 14, right: 14, bottom: includeSignatures ? 38 : 22 },
         didDrawPage: (data) => {
           // Rodapé numerado
           doc.setFontSize(7.5)
@@ -270,6 +328,17 @@ export function SecretariaPdfExportModal({
         }
 
         const signWidth = (pageWidth - 48) / 2
+        const pastorX = pageWidth - 18 - signWidth
+
+        const drawSig = (url: string | undefined, centerX: number, lineY: number) => {
+          if (!url || typeof url !== "string" || !url.startsWith("data:image")) return
+          try {
+            const fmt = url.includes("jpeg") || url.includes("jpg") ? "JPEG" : "PNG"
+            doc.addImage(url, fmt, centerX - 18, lineY - 12, 36, 11, undefined, "FAST")
+          } catch {}
+        }
+        drawSig(secretarioSignatureUrl, 18 + signWidth / 2, finalY)
+        drawSig(pastorSignatureUrl, pastorX + signWidth / 2, finalY)
 
         // Linha 1: 1º Secretário
         doc.setDrawColor(71, 85, 105)
@@ -279,7 +348,7 @@ export function SecretariaPdfExportModal({
         doc.setFont("helvetica", "bold")
         doc.setFontSize(8.5)
         doc.setTextColor(15, 23, 42)
-        doc.text(secretarioName, 18 + signWidth / 2, finalY + 4.5, { align: "center" })
+        doc.text(secretarioName.toUpperCase(), 18 + signWidth / 2, finalY + 4.5, { align: "center", maxWidth: signWidth })
 
         doc.setFont("helvetica", "normal")
         doc.setFontSize(7.5)
@@ -287,13 +356,12 @@ export function SecretariaPdfExportModal({
         doc.text("1º Secretário(a) - Secretaria Geral", 18 + signWidth / 2, finalY + 8.5, { align: "center" })
 
         // Linha 2: Pastor Titular
-        const pastorX = pageWidth - 18 - signWidth
         doc.line(pastorX, finalY, pastorX + signWidth, finalY)
 
         doc.setFont("helvetica", "bold")
         doc.setFontSize(8.5)
         doc.setTextColor(15, 23, 42)
-        doc.text(pastorName, pastorX + signWidth / 2, finalY + 4.5, { align: "center" })
+        doc.text(pastorName.toUpperCase(), pastorX + signWidth / 2, finalY + 4.5, { align: "center", maxWidth: signWidth })
 
         doc.setFont("helvetica", "normal")
         doc.setFontSize(7.5)
@@ -415,7 +483,24 @@ export function SecretariaPdfExportModal({
               </Select>
             </div>
 
-            <div className="flex items-center gap-4 pt-4 md:col-span-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground">Ordem de Impressão</Label>
+              <Select value={sortOrder} onValueChange={(v: any) => setSortOrder(v)}>
+                <SelectTrigger className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="nome-asc">Nome Completo (A - Z)</SelectItem>
+                  <SelectItem value="nome-desc">Nome Completo (Z - A)</SelectItem>
+                  <SelectItem value="cargo-asc">Cargo / Função (A - Z)</SelectItem>
+                  <SelectItem value="status-asc">Status (Ativo / Inativo)</SelectItem>
+                  <SelectItem value="nascimento-asc">Data de Nascimento</SelectItem>
+                  <SelectItem value="batismo-desc">Data de Batismo (Recente)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex items-center gap-4 pt-4">
               <div className="flex items-center space-x-2">
                 <Checkbox
                   id="includeStats"
@@ -523,9 +608,9 @@ export function SecretariaPdfExportModal({
             <div className="border-b-2 border-slate-900 pb-3 mb-4">
               <div className="flex items-center justify-between gap-4">
                 <div className="w-16 h-16 border border-slate-300 rounded flex items-center justify-center p-1 bg-slate-50 shrink-0">
-                  {churchData?.logoDataUrl ? (
+                  {resolvedLogo ? (
                     <img
-                      src={churchData.logoDataUrl}
+                      src={resolvedLogo}
                       alt="Logo"
                       className="max-h-full max-w-full object-contain"
                     />
@@ -672,7 +757,10 @@ export function SecretariaPdfExportModal({
             {/* Linhas de Assinatura */}
             {includeSignatures && (
               <div className="mt-12 pt-6 border-t border-slate-300 grid grid-cols-2 gap-8 text-center">
-                <div>
+                <div className="flex flex-col items-center justify-end">
+                  {secretarioSignatureUrl && (
+                    <img src={secretarioSignatureUrl} alt="Assinatura Secretário" className="h-10 w-auto object-contain mb-1" />
+                  )}
                   <div className="w-56 mx-auto border-t border-slate-800 pt-1 font-bold text-[10px] uppercase">
                     {secretarioName}
                   </div>
@@ -681,7 +769,10 @@ export function SecretariaPdfExportModal({
                   </span>
                 </div>
 
-                <div>
+                <div className="flex flex-col items-center justify-end">
+                  {pastorSignatureUrl && (
+                    <img src={pastorSignatureUrl} alt="Assinatura Pastor" className="h-10 w-auto object-contain mb-1" />
+                  )}
                   <div className="w-56 mx-auto border-t border-slate-800 pt-1 font-bold text-[10px] uppercase">
                     {pastorName}
                   </div>

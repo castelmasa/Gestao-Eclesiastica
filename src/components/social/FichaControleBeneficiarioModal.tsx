@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { SocialBeneficiary, SocialAttendance, TIPO_AUXILIO_LABELS } from "@/types/social";
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
+import { drawChurchLogoInPdf } from "@/lib/churchLogoHelper";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { toast } from "sonner";
@@ -77,20 +78,23 @@ export function FichaControleBeneficiarioModal({
       const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
       const leadership = getChurchLeadershipConfig(beneficiary.branchId, branches);
 
-      // Cabeçalho Oficial
+      // Cabeçalho Oficial com Logo dos Parâmetros
       doc.setFillColor(30, 41, 59);
       doc.rect(14, 12, 182, 20, "F");
+
+      const addedAnaliticaLogo = drawChurchLogoInPdf(doc, leadership.church.logoUrl, 16, 14, 16, 16, beneficiary.branchId);
+      const analiticaCenterX = addedAnaliticaLogo ? 113 : 105;
 
       doc.setFont("helvetica", "bold");
       doc.setFontSize(12);
       doc.setTextColor(255, 255, 255);
-      doc.text(leadership.church.name.toUpperCase(), 105, 20, { align: "center" });
+      doc.text(leadership.church.name.toUpperCase(), analiticaCenterX, 20, { align: "center", maxWidth: addedAnaliticaLogo ? 156 : 176 });
 
       doc.setFont("helvetica", "normal");
       doc.setFontSize(8);
       doc.setTextColor(226, 232, 240);
       const subHeader = `DEPARTAMENTO DE ASSISTÊNCIA E AÇÃO SOCIAL | CNPJ: ${leadership.church.cnpj}`;
-      doc.text(subHeader, 105, 26, { align: "center" });
+      doc.text(subHeader, analiticaCenterX, 26, { align: "center", maxWidth: addedAnaliticaLogo ? 156 : 176 });
 
       // Título do Documento
       doc.setFont("helvetica", "bold");
@@ -253,19 +257,22 @@ export function FichaControleBeneficiarioModal({
       doc.setLineWidth(0.5);
       doc.rect(10, 10, 190, 277);
 
-      // Cabeçalho Oficial
+      // Cabeçalho Oficial com Logo dos Parâmetros
       doc.setFillColor(15, 23, 42);
       doc.rect(14, 14, 182, 18, "F");
+
+      const addedSimpleLogo = drawChurchLogoInPdf(doc, leadership.church.logoUrl, 16, 15.5, 15, 15, beneficiary.branchId);
+      const simpleCenterX = addedSimpleLogo ? 113 : 105;
 
       doc.setFont("helvetica", "bold");
       doc.setFontSize(11);
       doc.setTextColor(255, 255, 255);
-      doc.text(leadership.church.name.toUpperCase(), 105, 21, { align: "center" });
+      doc.text(leadership.church.name.toUpperCase(), simpleCenterX, 21, { align: "center", maxWidth: addedSimpleLogo ? 156 : 176 });
 
       doc.setFont("helvetica", "normal");
       doc.setFontSize(7.5);
       doc.setTextColor(203, 213, 225);
-      doc.text(`AÇÃO SOCIAL & DIACONIA — COMPROVANTE DE ATENDIMENTO E ENTREGA`, 105, 27, { align: "center" });
+      doc.text(`AÇÃO SOCIAL & DIACONIA — COMPROVANTE DE ATENDIMENTO E ENTREGA`, simpleCenterX, 27, { align: "center", maxWidth: addedSimpleLogo ? 156 : 176 });
 
       // Título
       doc.setFont("helvetica", "bold");

@@ -48,7 +48,7 @@ import { CertificadosCartasOficiaisModal } from "@/components/secretaria/Certifi
 import { FormulariosFinanceirosSecretariaModal } from "@/components/secretaria/FormulariosFinanceirosSecretariaModal"
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper"
 import { db } from "@/lib/firebase"
-import { collection, onSnapshot, doc, updateDoc } from "firebase/firestore"
+import { collection, onSnapshot, doc, updateDoc } from "@/lib/sandboxFirestore"
 import { DEFAULT_MEMBER_TEST_DATA } from "./Secretaria"
 
 export function Formularios() {
@@ -243,9 +243,16 @@ export function Formularios() {
         const key = activeBranch && activeBranch !== 'all' && activeBranch !== 'sede' ? `churchConfig_${activeBranch}` : 'churchConfig';
         const branchSaved = localStorage.getItem(key);
         const savedConfig = localStorage.getItem("churchConfig");
-        let merged = {};
-        if (savedConfig) merged = { ...merged, ...JSON.parse(savedConfig) };
-        if (branchSaved) merged = { ...merged, ...JSON.parse(branchSaved) };
+        let merged: any = {};
+        if (savedConfig) merged = JSON.parse(savedConfig);
+        if (branchSaved && key !== 'churchConfig') {
+          const parsedBranch = JSON.parse(branchSaved);
+          for (const [k, v] of Object.entries(parsedBranch)) {
+            if (v !== "" && v !== null && v !== undefined) {
+              merged[k] = v;
+            }
+          }
+        }
         setChurchData(merged);
       } catch {}
       setLeadershipRefresh(prev => prev + 1);
@@ -1180,9 +1187,9 @@ export function Formularios() {
       numeroFicha: selectedMember?.numeroFicha || String(sequenceNumber + 1).padStart(4, "0"),
       nome: selectedMember?.nome || selectedMember?.name || "",
       endereco: selectedMember?.endereco || selectedMember?.address || "",
-      cidade: selectedMember?.cidade || "Valparaíso - SP",
+      cidade: selectedMember?.cidade || "",
       bairro: selectedMember?.bairro || "",
-      cep: selectedMember?.cep || "16880-000",
+      cep: selectedMember?.cep || "",
       telefone: selectedMember?.phone || selectedMember?.telefone || "",
       email: selectedMember?.email || "",
       naturalidade: selectedMember?.naturalidade || "",
@@ -1195,9 +1202,9 @@ export function Formularios() {
       mae: selectedMember?.mae || "",
       membroDesde: selectedMember?.membroDesde || "",
       dataBatismo: selectedMember?.dataBatismo || selectedMember?.baptismDate || "",
-      validade: selectedMember?.validade || "31/12/2026",
+      validade: selectedMember?.validade || "",
       cargo: selectedMember?.role || selectedMember?.cargo || (selectedMember ? "MEMBRO" : ""),
-      expedida: new Date().toLocaleDateString("pt-BR"),
+      expedida: selectedMember ? (selectedMember?.expedida || new Date().toLocaleDateString("pt-BR")) : "",
       fotoUrl: selectedMember?.photoUrl || selectedMember?.foto || selectedMember?.photo || ""
     };
 
@@ -4872,7 +4879,7 @@ export function Formularios() {
           </Card>
           
           {/* Printable container mounted offscreen so html-to-image and window.print can capture it */}
-          <div className="fixed -left-[9999px] top-0 pointer-events-none opacity-0 print:opacity-100 print:left-0 print:static print:pointer-events-auto">
+          <div className="fixed -left-[9999px] top-0 pointer-events-none print:left-0 print:static print:pointer-events-auto">
              {renderDynamicDocument()}
           </div>
         </TabsContent>
@@ -5005,8 +5012,8 @@ export function Formularios() {
         members={members}
         churchData={churchData}
         activeBranchName={branches.find(b => b.id === activeBranch)?.name || "2ª Congregação"}
-        responsiblePastorName={churchData?.pastorName || (leadership as any)?.pastorPresidente || (leadership as any)?.pastorPrincipal || "Pr. Samuel de Oliveira"}
-        secretaryName={churchData?.secretaryName || (leadership as any)?.secretaria || "Secretária Geral"}
+        responsiblePastorName={leadership.pastor.name || churchData?.pastorTitular || leadership.pastorPresidente.name || "Pastor Presidente / Titular"}
+        secretaryName={leadership.secretaria.name || churchData?.secretario1 || "Secretária Geral"}
       />
 
       {/* Modal de Formulários Financeiros da Secretaria (Entradas, Saídas, Dizimistas, Fechamento de Caixa) */}

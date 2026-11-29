@@ -6,16 +6,17 @@ import { Users, TrendingUp, TrendingDown, Target, Bell, Calendar, Wallet, Activi
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts'
 import { Link } from "react-router-dom"
 import { Button } from "@/components/ui/button"
-import { PageHeader } from "@/components/layout/PageHeader"
 import jsPDF from "jspdf"
 import autoTable from "jspdf-autotable"
 import { toast } from "sonner"
-import { useAuth } from "@/contexts/AuthContext"
+import { useAuth, isRestrictedNewUser } from "@/contexts/AuthContext"
 import { useBranch } from "@/contexts/BranchContext"
 import { db } from "@/lib/firebase"
-import { collection, onSnapshot, query, where, getDocs, addDoc } from "firebase/firestore"
+import { collection, onSnapshot, query, where, getDocs, addDoc } from "@/lib/sandboxFirestore"
 import { parseFirestoreDate } from "@/lib/dateUtils";
 import { matchesBranch, isSedeBranch } from "@/lib/branchUtils";
+import { drawSafeChurchReportHeader } from "@/lib/churchLogoHelper";
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 import { SummaryCards } from "@/components/dashboard/SummaryCards";
 import { FinancialSummaryCards } from "@/components/dashboard/FinancialSummaryCards";
 import { PendingBillsAlerts } from "@/components/dashboard/PendingBillsAlerts";
@@ -33,6 +34,16 @@ export function Dashboard() {
   const { user } = useAuth();
   const { activeBranch, branches, activeBranchName } = useBranch();
   const [isLoading, setIsLoading] = useState(true);
+
+  const isAdmin = user?.role?.toLowerCase() === 'administrador' || user?.role === 'Demonstração / Testador';
+  const isDev = Boolean(
+    user?.isDeveloper ||
+    user?.role?.toLowerCase() === 'desenvolvedor' ||
+    user?.role?.toLowerCase() === 'developer'
+  );
+  const isNovoUsuario = isRestrictedNewUser(user);
+  const canViewFinanceiro = isAdmin || isDev || (user?.permissions?.financeiro?.view === true && !isNovoUsuario);
+  const canViewMembers = isAdmin || isDev || (user?.permissions?.secretaria?.view === true && !isNovoUsuario);
 
   // States
   const [members, setMembers] = useState<any[]>([]);
@@ -93,37 +104,45 @@ export function Dashboard() {
     const isSede = isSedeBranch(activeBranch, branches);
     const shouldFilterBranch = activeBranch && activeBranch !== 'all' && !isSede;
 
-    // Load Members query scoped to branch
-    const membersQuery = shouldFilterBranch
-      ? query(collection(db, 'members'), where('branchId', '==', activeBranch))
-      : collection(db, 'members');
+    // Load Members query scoped to branch (only when permitted)
+    if (canViewMembers) {
+      const membersQuery = shouldFilterBranch
+        ? query(collection(db, 'members'), where('branchId', '==', activeBranch))
+        : collection(db, 'members');
 
-    const membersUnsub = onSnapshot(membersQuery, (snap) => {
-      setMembers(snap.docs.map(d => ({id: d.id, ...d.data()})));
-    }, (error) => {
-      console.warn("Dashboard members listener error, fallback to cache:", error);
-      const saved = localStorage.getItem("churchMembers");
-      if (saved) {
-        try { setMembers(JSON.parse(saved)); } catch (e) {}
-      }
-    });
-    unsubs.push(membersUnsub);
+      const membersUnsub = onSnapshot(membersQuery, (snap) => {
+        setMembers(snap.docs.map(d => ({id: d.id, ...d.data()})));
+      }, (error) => {
+        console.warn("Dashboard members listener error, fallback to cache:", error);
+        const saved = localStorage.getItem("churchMembers");
+        if (saved) {
+          try { setMembers(JSON.parse(saved)); } catch (e) {}
+        }
+      });
+      unsubs.push(membersUnsub);
+    } else {
+      setMembers([]);
+    }
 
-    // Load Transactions query scoped to branch
-    const transQuery = shouldFilterBranch
-      ? query(collection(db, 'transactions'), where('branchId', '==', activeBranch))
-      : collection(db, 'transactions');
+    // Load Transactions query scoped to branch (only when permitted)
+    if (canViewFinanceiro) {
+      const transQuery = shouldFilterBranch
+        ? query(collection(db, 'transactions'), where('branchId', '==', activeBranch))
+        : collection(db, 'transactions');
 
-    const transUnsub = onSnapshot(transQuery, (snap) => {
-      setTransactions(snap.docs.map(d => ({id: d.id, ...d.data()})));
-    }, (error) => {
-      console.warn("Dashboard transactions listener error, fallback to cache:", error);
-      const saved = localStorage.getItem("churchTransactions");
-      if (saved) {
-        try { setTransactions(JSON.parse(saved)); } catch (e) {}
-      }
-    });
-    unsubs.push(transUnsub);
+      const transUnsub = onSnapshot(transQuery, (snap) => {
+        setTransactions(snap.docs.map(d => ({id: d.id, ...d.data()})));
+      }, (error) => {
+        console.warn("Dashboard transactions listener error, fallback to cache:", error);
+        const saved = localStorage.getItem("churchTransactions");
+        if (saved) {
+          try { setTransactions(JSON.parse(saved)); } catch (e) {}
+        }
+      });
+      unsubs.push(transUnsub);
+    } else {
+      setTransactions([]);
+    }
 
     // Load Events query scoped to branch
     const eventsQuery = shouldFilterBranch
@@ -140,7 +159,7 @@ export function Dashboard() {
     setIsLoading(false);
 
     return () => unsubs.forEach(u => u());
-  }, [user, activeBranch, branches]);
+  }, [user, activeBranch, branches, canViewMembers, canViewFinanceiro]);
 
   // Filtering by branch strictly according to selected church
   const filteredMembers = useMemo(() => {
@@ -240,20 +259,31 @@ export function Dashboard() {
   const handleExportPDF = () => {
     try {
       const doc = new jsPDF();
-      doc.setFontSize(20);
-      doc.text("Relatorio Gerencial - Dashboard", 14, 22);
-      
-      doc.setFontSize(12);
-      doc.text(`Data de Geracao: ${new Date().toLocaleDateString('pt-BR')} ${new Date().toLocaleTimeString('pt-BR')}`, 14, 30);
-      doc.text(`Igreja/Filial: ${activeBranchName}`, 14, 36);
+      const leadership = getChurchLeadershipConfig(activeBranch, branches);
+      const headerRes = drawSafeChurchReportHeader(doc, {
+        title: "RELATÓRIO GERENCIAL - DASHBOARD",
+        subtitle: `Data de Geração: ${new Date().toLocaleDateString('pt-BR')} ${new Date().toLocaleTimeString('pt-BR')} | Congregação: ${activeBranchName}`,
+        churchData: {
+          nome: leadership.church.name,
+          endereco: leadership.church.address,
+          cidade: leadership.church.cidade,
+          cnpj: leadership.church.cnpj,
+          logoDataUrl: leadership.church.logoUrl
+        },
+        activeBranchId: activeBranch,
+        activeBranchName,
+        leftMargin: 14,
+        rightMargin: 14,
+        topY: 10
+      });
 
       autoTable(doc, {
-        startY: 45,
-        head: [['Metrica', 'Valor']],
+        startY: headerRes.nextY,
+        head: [['Métrica', 'Valor']],
         body: [
-          ['Receitas do Mes', `R$ ${stats.receitas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`],
-          ['Despesas do Mes', `R$ ${stats.despesas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`],
-          ['Saldo do Mes', `R$ ${stats.saldo.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`],
+          ['Receitas do Mês', `R$ ${stats.receitas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`],
+          ['Despesas do Mês', `R$ ${stats.despesas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`],
+          ['Saldo do Mês', `R$ ${stats.saldo.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`],
           ['Membros Ativos', filteredMembers.length.toString()],
         ],
         theme: 'striped',
@@ -268,22 +298,6 @@ export function Dashboard() {
     }
   };
 
-  const isAdmin = user?.role?.toLowerCase() === 'administrador';
-  const isDev = Boolean(
-    user?.isDeveloper ||
-    user?.role?.toLowerCase() === 'desenvolvedor' ||
-    user?.role?.toLowerCase() === 'developer'
-  );
-  const isNovoUsuario = Boolean(
-    !isAdmin && !isDev && (
-      (user?.role || '').toLowerCase().includes('novo') ||
-      (user?.role || '').toLowerCase().includes('visitante') ||
-      (user?.status === 'trial' && (!user?.permissions || Object.values(user.permissions).every((p: any) => !p?.view)))
-    )
-  );
-
-  const canViewFinanceiro = isAdmin || isDev || (user?.permissions?.financeiro?.view === true && !isNovoUsuario);
-  const canViewMembers = isAdmin || isDev || (user?.permissions?.secretaria?.view === true && !isNovoUsuario);
 
   const handleSendAccessRequest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -347,31 +361,93 @@ export function Dashboard() {
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 15 }}
+      initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.3 }}
-      className="space-y-4 sm:space-y-6 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden"
+      transition={{ duration: 0.25 }}
+      className="space-y-5 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden"
     >
-      
-      <PageHeader 
-        title="Visão Geral" 
-        description={
-          <div className="space-y-1">
-            <p className="text-white/80 text-sm">
-              Bem-vindo de volta, {user?.name || 'Usuário'}. {isNovoUsuario ? 'Seu cadastro está ativo com perfil restrito.' : 'Aqui está o resumo e alertas do sistema.'}
-            </p>
-          </div>
-        }
-        action={
-          <div className="flex items-center gap-2 flex-wrap justify-end">
-            <div className="flex flex-col text-left sm:text-right bg-white/10 backdrop-blur-sm px-3 py-1.5 rounded-xl border border-white/20 shrink-0">
-              <span className="text-[10px] text-white/70 uppercase tracking-wider font-semibold leading-none mb-0.5">Perfil</span>
-              <span className="text-xs sm:text-sm font-semibold text-white leading-tight truncate max-w-[140px]">
-                {user?.role || 'Novo Usuário'}
-              </span>
+      {/* Cabeçalho Executivo Limpo */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-border/70">
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground font-['Outfit',sans-serif]">
+            Visão Geral
+          </h1>
+          <p className="text-xs sm:text-sm text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span>Olá, <strong className="font-semibold text-foreground">{user?.name || 'Usuário'}</strong></span>
+            <span aria-hidden="true">·</span>
+            <span>{activeBranchName}</span>
+            <span aria-hidden="true">·</span>
+            <span>{user?.role || 'Novo Usuário'}</span>
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canViewFinanceiro && (
+            <div className="flex items-center bg-card border border-border/80 rounded-xl p-1 shadow-2xs">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground"
+                onClick={handlePrevMonth}
+                title="Mês anterior"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </Button>
+
+              <Select value={String(selectedMonth)} onValueChange={(val) => setSelectedMonth(Number(val))}>
+                <SelectTrigger className="h-8 border-none bg-transparent shadow-none text-xs font-semibold px-2 min-w-[104px] focus:ring-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MONTH_NAMES.map((name, idx) => (
+                    <SelectItem key={idx} value={String(idx)} className="text-xs">
+                      {name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select value={String(selectedYear)} onValueChange={(val) => setSelectedYear(Number(val))}>
+                <SelectTrigger className="h-8 border-none bg-transparent shadow-none text-xs font-semibold px-2 min-w-[74px] focus:ring-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {availableYears.map((yr) => (
+                    <SelectItem key={yr} value={String(yr)} className="text-xs">
+                      {yr}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 rounded-lg text-muted-foreground hover:text-foreground"
+                onClick={handleNextMonth}
+                title="Próximo mês"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </Button>
             </div>
-            
-            <Button onClick={() => {
+          )}
+
+          {canViewFinanceiro && !(selectedMonth === new Date().getMonth() && selectedYear === new Date().getFullYear()) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setSelectedMonth(new Date().getMonth());
+                setSelectedYear(new Date().getFullYear());
+              }}
+              className="h-10 text-xs font-medium rounded-xl whitespace-nowrap shrink-0"
+            >
+              Mês Atual
+            </Button>
+          )}
+
+          <Button
+            onClick={() => {
               if (!document.fullscreenElement) {
                 document.documentElement.requestFullscreen().catch((err) => {
                   toast.error("Erro ao ativar tela cheia: " + err.message);
@@ -379,28 +455,35 @@ export function Dashboard() {
               } else {
                 document.exitFullscreen();
               }
-            }} variant="outline" className="bg-white/10 text-white hover:bg-white/20 border-white/20 whitespace-nowrap h-9 sm:h-10 rounded-xl px-3 font-medium text-xs sm:text-sm hidden lg:inline-flex shrink-0">
-              <Maximize className="w-4 h-4 mr-1.5" /> Tela Cheia
+            }}
+            variant="outline"
+            size="icon"
+            className="h-10 w-10 rounded-xl hidden lg:inline-flex shrink-0"
+            title="Tela Cheia"
+          >
+            <Maximize className="w-4 h-4" />
+          </Button>
+
+          {canViewFinanceiro && (
+            <Button
+              onClick={handleExportPDF}
+              className="bg-primary hover:bg-primary/90 text-primary-foreground whitespace-nowrap h-10 rounded-xl px-4 font-semibold text-xs sm:text-sm shadow-xs shrink-0"
+            >
+              <Download className="w-4 h-4 mr-1.5" /> Exportar PDF
             </Button>
-            {canViewFinanceiro && (
-              <Button onClick={handleExportPDF} className="bg-white text-blue-600 hover:bg-slate-100 whitespace-nowrap h-9 sm:h-10 rounded-xl px-3.5 font-semibold text-xs sm:text-sm shadow-xs shrink-0">
-                <Download className="w-4 h-4 mr-1.5" /> Exportar Relatório
-              </Button>
-            )}
-          </div>
-        }
-      />
+          )}
+        </div>
+      </div>
 
       {/* BANNER INFORMATIVO PARA NOVO USUÁRIO */}
       {isNovoUsuario && (
-        <Card className="border-amber-500/40 bg-gradient-to-r from-amber-500/15 via-amber-500/5 to-card shadow-sm rounded-2xl overflow-hidden">
+        <Card className="border-amber-500/40 bg-card shadow-sm rounded-2xl overflow-hidden">
           <CardContent className="p-6">
             <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
               <div className="space-y-2">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-                  <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                  Perfil Inicial: Novo Usuário (Acesso Restrito Provisório)
-                </div>
+                <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                  Perfil Inicial · Novo Usuário (Acesso Restrito Provisório)
+                </p>
                 <h2 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
                   Bem-vindo(a) à Plataforma da Igreja, {user?.name}!
                 </h2>
@@ -442,7 +525,7 @@ export function Dashboard() {
         
         if (daysRemaining <= 0 || user.status === 'expired') {
           return (
-             <div className="bg-red-50 dark:bg-red-950/40 border-l-4 border-red-500 p-4 rounded-xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+             <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 p-4 rounded-xl shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <h3 className="text-red-800 dark:text-red-300 font-medium flex items-center gap-2"><Target className="w-5 h-5"/> Licença Expirada</h3>
                   <p className="text-red-600 dark:text-red-400 text-sm mt-1">Sua licença expirou. O acesso aos recursos foi limitado. Por favor, regularize sua assinatura.</p>
@@ -456,7 +539,7 @@ export function Dashboard() {
         
         if (daysRemaining <= 3) {
           return (
-             <div className="bg-orange-50 dark:bg-orange-950/40 border-l-4 border-orange-500 p-4 rounded-xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+             <div className="bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900 p-4 rounded-xl shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <h3 className="text-orange-800 dark:text-orange-300 font-medium flex items-center gap-2"><Activity className="w-5 h-5"/> Acesso Limitado em Breve</h3>
                   <p className="text-orange-700 dark:text-orange-400 text-sm mt-1">Sua licença expira em {daysRemaining} dia(s). Renove agora para evitar o bloqueio da conta.</p>
@@ -470,7 +553,7 @@ export function Dashboard() {
 
         if (daysRemaining <= 15) {
           return (
-             <div className="bg-amber-50 dark:bg-amber-950/40 border-l-4 border-amber-500 p-4 rounded-xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+             <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 p-4 rounded-xl shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <h3 className="text-amber-800 dark:text-amber-300 font-medium flex items-center gap-2"><Bell className="w-5 h-5"/> Aviso de Renovação</h3>
                   <p className="text-amber-700 dark:text-amber-400 text-sm mt-1">Sua licença expira em {daysRemaining} dias. Programe-se para renovar sua assinatura.</p>
@@ -487,100 +570,14 @@ export function Dashboard() {
       {/* BLOCO FINANCEIRO E ADMINISTRATIVO (INIBIDO PARA NOVO USUÁRIO) */}
       {canViewFinanceiro && (
         <>
-          {/* SELETOR DE MÊS / PERÍODO DE COMPETÊNCIA DO DASHBOARD */}
-          <div className="bg-card border border-border/80 rounded-2xl p-3 sm:p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-primary/10 text-primary shrink-0">
-                <Calendar className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-sm font-semibold text-foreground">
-                    Período de Competência
-                  </h3>
-                  <span className="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold bg-primary/10 text-primary border border-primary/20">
-                    {MONTH_NAMES[selectedMonth]} de {selectedYear}
-                  </span>
-                </div>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Métricas financeiras calculadas especificamente para o mês selecionado.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap sm:justify-end">
-              <div className="flex items-center bg-muted/60 p-1 rounded-xl border border-border/60">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8 rounded-lg"
-                  onClick={handlePrevMonth}
-                  title="Mês anterior"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </Button>
-
-                <Select value={String(selectedMonth)} onValueChange={(val) => setSelectedMonth(Number(val))}>
-                  <SelectTrigger className="h-8 border-none bg-transparent shadow-none text-xs font-semibold px-2 min-w-[110px] focus:ring-0">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {MONTH_NAMES.map((name, idx) => (
-                      <SelectItem key={idx} value={String(idx)} className="text-xs">
-                        {name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-
-                <Select value={String(selectedYear)} onValueChange={(val) => setSelectedYear(Number(val))}>
-                  <SelectTrigger className="h-8 border-none bg-transparent shadow-none text-xs font-semibold px-2 min-w-[80px] focus:ring-0">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {availableYears.map((yr) => (
-                      <SelectItem key={yr} value={String(yr)} className="text-xs">
-                        {yr}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8 rounded-lg"
-                  onClick={handleNextMonth}
-                  title="Próximo mês"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </Button>
-              </div>
-
-              {!(selectedMonth === new Date().getMonth() && selectedYear === new Date().getFullYear()) && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setSelectedMonth(new Date().getMonth());
-                    setSelectedYear(new Date().getFullYear());
-                  }}
-                  className="h-8 text-xs font-medium rounded-xl border-dashed"
-                >
-                  Mês Atual
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {/* 0. Summary Cards Executivo (Firestore Real-time: Membros, Receitas do Mês Selecionado e Tarefas) */}
+          {/* 0. Cards Executivos Principais */}
           <SummaryCards 
             activeBranch={activeBranch} 
             selectedMonth={selectedMonth}
             selectedYear={selectedYear}
           />
 
-          {/* 1. Cards de Resumo Financeiro (Entradas vs Saídas, Balanço & Taxa de Comprometimento) */}
+          {/* 1. Balanço Proporcional Consolidado */}
           <FinancialSummaryCards 
             transactions={filteredTransactions} 
             activeBranch={activeBranch} 

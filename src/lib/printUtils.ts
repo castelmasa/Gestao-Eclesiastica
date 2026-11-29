@@ -2,6 +2,37 @@ import { toPng } from 'html-to-image';
 import jsPDF from 'jspdf';
 import { toast } from 'sonner';
 
+async function safeToPng(
+  element: HTMLElement,
+  options: {
+    quality?: number;
+    pixelRatio?: number;
+    backgroundColor?: string;
+  }
+): Promise<string> {
+  const imgs = Array.from(element.querySelectorAll('img'));
+  imgs.forEach((img) => {
+    const src = img.getAttribute('src') || '';
+    if (/^https?:\/\//i.test(src) && !img.hasAttribute('crossorigin')) {
+      img.setAttribute('crossorigin', 'anonymous');
+    }
+  });
+
+  try {
+    return await toPng(element, {
+      ...options,
+      cacheBust: false,
+    });
+  } catch (firstErr) {
+    console.warn('toPng falhou na primeira tentativa, tentando fallback sem fontes externas:', firstErr);
+    return await toPng(element, {
+      ...options,
+      cacheBust: false,
+      skipFonts: true,
+    });
+  }
+}
+
 /**
  * Robust print function that opens the browser's printer selection dialog
  * for the target document element without downloading a PDF file.
@@ -14,6 +45,27 @@ export interface PrintOptions {
   onAfterPrint?: () => void;
   title?: string;
   orientation?: 'portrait' | 'landscape';
+}
+
+/**
+ * Collects active document <style> and <link rel="stylesheet"> tags while excluding
+ * temporary print-isolation styles that would hide content inside a new window/iframe.
+ */
+function collectCleanHeadStyles(): string {
+  return Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
+    .filter((el) => {
+      if (el.id === '__church_print_style_injector__') return false;
+      const text = el.textContent || '';
+      if (
+        text.includes('#church-active-print-stage') ||
+        /body\s*\*\s*\{\s*visibility\s*:\s*hidden/i.test(text)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((el) => el.outerHTML)
+    .join('\n');
 }
 
 export const printDocument = (
@@ -57,11 +109,8 @@ export const printDocument = (
     let printableEl: HTMLElement | null = null;
 
     if (explicitTargetId) {
-      printableEl = document.getElementById(explicitTargetId);
-      if (!printableEl) {
-        const elements = Array.from(document.querySelectorAll<HTMLElement>(`#${explicitTargetId}`));
-        printableEl = elements.find(isVisible) || elements[elements.length - 1] || null;
-      }
+      const elements = Array.from(document.querySelectorAll<HTMLElement>(`#${explicitTargetId}`));
+      printableEl = elements.find(isVisible) || elements[elements.length - 1] || document.getElementById(explicitTargetId);
     }
 
     // Only fallback if no explicit target was requested
@@ -97,7 +146,7 @@ export const printDocument = (
     const innerStyles = printStage.querySelectorAll('style');
     innerStyles.forEach(s => s.remove());
 
-    // Inject high-priority print styles so ONLY the staging container prints cleanly on A4 with 100% true scale and centered
+    // Inject high-priority print styles so ONLY the staging container prints cleanly on A4
     const printStyleId = '__church_print_style_injector__';
     let styleTag = document.getElementById(printStyleId) as HTMLStyleElement | null;
     if (!styleTag) {
@@ -107,18 +156,24 @@ export const printDocument = (
     }
 
     styleTag.textContent = `
+      @media screen {
+        #${stageId} {
+          display: none !important;
+        }
+      }
       @media print {
         @page {
           size: A4 portrait;
           margin: 0mm !important;
         }
         html, body {
+          display: block !important;
           background: #ffffff !important;
           color: #000000 !important;
           margin: 0 !important;
           padding: 0 !important;
           width: 210mm !important;
-          min-height: 297mm !important;
+          height: auto !important;
           overflow: visible !important;
           -webkit-print-color-adjust: exact !important;
           print-color-adjust: exact !important;
@@ -129,14 +184,11 @@ export const printDocument = (
           visibility: hidden !important;
         }
         #${stageId} {
-          display: flex !important;
-          flex-direction: column !important;
-          align-items: center !important;
-          justify-content: flex-start !important;
+          display: block !important;
           visibility: visible !important;
-          position: absolute !important;
-          left: 0 !important;
-          top: 0 !important;
+          position: static !important;
+          left: auto !important;
+          top: auto !important;
           width: 210mm !important;
           margin: 0 auto !important;
           padding: 0 !important;
@@ -197,67 +249,29 @@ export const printDocument = (
       }
     `;
 
-    // Trigger print dialog
-    let nativePrintOpened = false;
-    const markPrinted = () => { nativePrintOpened = true; };
+    const cleanupPrintArtifacts = () => {
+      try {
+        const s = document.getElementById(printStyleId);
+        if (s) s.remove();
+        const st = document.getElementById(stageId);
+        if (st) st.remove();
+      } catch {}
+    };
+
+    let beforePrintFired = false;
+    const markPrinted = () => { beforePrintFired = true; };
     window.addEventListener('beforeprint', markPrinted, { once: true });
 
-    // 1. Try dedicated print iframe (works in many environments where window.print is blocked)
-    try {
-      const iframeId = '__church_hidden_print_frame__';
-      let pIframe = document.getElementById(iframeId) as HTMLIFrameElement | null;
-      if (!pIframe) {
-        pIframe = document.createElement('iframe');
-        pIframe.id = iframeId;
-        pIframe.setAttribute('style', 'position:fixed; top:-9999px; left:-9999px; width:210mm; height:297mm; border:0; opacity:0; pointer-events:none;');
-        document.body.appendChild(pIframe);
-      }
-      
-      const headStyles = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
-        .map(el => el.outerHTML)
-        .join('\n');
+    window.addEventListener(
+      'afterprint',
+      () => {
+        cleanupPrintArtifacts();
+        if (afterCb) afterCb();
+      },
+      { once: true }
+    );
 
-      const iDoc = pIframe.contentDocument || pIframe.contentWindow?.document;
-      if (iDoc) {
-        iDoc.open();
-        iDoc.write(`
-          <!DOCTYPE html>
-          <html>
-            <head>
-              <meta charset="utf-8">
-              <title>Impressão Oficial</title>
-              ${headStyles}
-              <style>
-                @page { size: A4 portrait; margin: 0mm !important; }
-                html, body {
-                  background: #ffffff !important;
-                  color: #000000 !important;
-                  margin: 0 !important;
-                  padding: 0 !important;
-                  width: 210mm !important;
-                  -webkit-print-color-adjust: exact !important;
-                  print-color-adjust: exact !important;
-                }
-                .recibo-page, .print-page, .dynamic-page {
-                  margin: 0 auto !important;
-                  box-shadow: none !important;
-                }
-              </style>
-            </head>
-            <body>
-              ${printableEl.outerHTML}
-            </body>
-          </html>
-        `);
-        iDoc.close();
-        pIframe.contentWindow?.focus();
-        pIframe.contentWindow?.print();
-      }
-    } catch (e) {
-      console.warn("Iframe print attempt warning:", e);
-    }
-
-    // 2. Also trigger main window print
+    // Trigger native print synchronously within user gesture
     try {
       window.focus();
       window.print();
@@ -267,11 +281,11 @@ export const printDocument = (
 
     setTimeout(() => {
       window.removeEventListener('beforeprint', markPrinted);
-    }, 500);
-
-    if (onAfterPrint) {
-      window.addEventListener('afterprint', () => onAfterPrint(), { once: true });
-    }
+      // Keep artifacts only if dialog is still open; if browser skipped print completely, clean up
+      if (!beforePrintFired) {
+        cleanupPrintArtifacts();
+      }
+    }, 1500);
 
     return true;
   } catch (err) {
@@ -360,7 +374,7 @@ export async function downloadElementAsPdf(
     if (pages.length > 0) {
       for (let i = 0; i < pages.length; i++) {
         const pageEl = pages[i] as HTMLElement;
-        const dataUrl = await toPng(pageEl, {
+        const dataUrl = await safeToPng(pageEl, {
           quality: 0.98,
           pixelRatio: 2,
           backgroundColor: '#ffffff'
@@ -380,7 +394,7 @@ export async function downloadElementAsPdf(
         }
       }
     } else {
-      const dataUrl = await toPng(element, {
+      const dataUrl = await safeToPng(element, {
         quality: 0.98,
         pixelRatio: 2,
         backgroundColor: '#ffffff'
@@ -472,7 +486,7 @@ export async function downloadElementAsImage(
       parentEl.style.transform = 'none';
     }
 
-    const dataUrl = await toPng(element, {
+    const dataUrl = await safeToPng(element, {
       quality: 0.98,
       pixelRatio: 2,
       backgroundColor: '#ffffff'
@@ -506,7 +520,8 @@ export async function downloadElementAsImage(
  */
 export function openElementInNewTabForPrint(
   targetId: string,
-  title: string = "Documento para Impressão"
+  title: string = "Documento para Impressão",
+  options?: { returnWindowStatus?: boolean }
 ): boolean {
   const el = document.getElementById(targetId);
   if (!el) {
@@ -514,18 +529,29 @@ export function openElementInNewTabForPrint(
     return false;
   }
 
-  const headStyles = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
-    .map((s) => s.outerHTML)
-    .join("\n");
+  const headStyles = collectCleanHeadStyles();
+
+  // Clona e sanitiza HTML interno contra estilos inline que ocultariam o body
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll('style').forEach((s) => {
+    const t = s.textContent || '';
+    if (/body\s*\*\s*\{\s*visibility\s*:\s*hidden/i.test(t)) {
+      s.remove();
+    }
+  });
 
   try {
     const win = window.open("", "_blank");
     if (!win) {
+      if (options?.returnWindowStatus) {
+        return false;
+      }
       // Popups blocked, fallback to PDF download
       downloadElementAsPdf(targetId, `${title}.pdf`);
       return true;
     }
 
+    win.document.open();
     win.document.write(`
       <!DOCTYPE html>
       <html>
@@ -620,10 +646,29 @@ export function openElementInNewTabForPrint(
               .print-action-bar {
                 display: none !important;
               }
-              body {
+              html, body {
+                display: block !important;
                 background: #ffffff !important;
+                color: #000000 !important;
                 padding: 0 !important;
                 margin: 0 !important;
+                width: 100% !important;
+                max-width: none !important;
+                height: auto !important;
+                overflow: visible !important;
+              }
+              #${targetId} {
+                visibility: visible !important;
+                opacity: 1 !important;
+                position: static !important;
+                left: auto !important;
+                top: auto !important;
+                transform: none !important;
+                box-shadow: none !important;
+                margin: 0 auto !important;
+              }
+              #${targetId} * {
+                visibility: visible !important;
               }
             }
           </style>
@@ -644,11 +689,13 @@ export function openElementInNewTabForPrint(
               💡 <strong>Dica para Impressão Perfeita:</strong> Na tela de impressão do seu navegador, selecione <strong>"Mais definições"</strong>, marque a opção <strong>"Gráficos de segundo plano"</strong> (para imprimir as cores e o brasão) e configure <strong>"Escala: Padrão (100%)"</strong>.
             </div>
           </div>
-          ${el.outerHTML}
+          ${clone.outerHTML}
           <script>
-            setTimeout(() => {
-              try { window.print(); } catch (e) {}
-            }, 600);
+            window.addEventListener('load', () => {
+              setTimeout(() => {
+                try { window.focus(); window.print(); } catch (e) {}
+              }, 450);
+            });
           </script>
         </body>
       </html>
@@ -657,6 +704,9 @@ export function openElementInNewTabForPrint(
     return true;
   } catch (err) {
     console.warn("Popup blocked or error:", err);
+    if (options?.returnWindowStatus) {
+      return false;
+    }
     downloadElementAsPdf(targetId, `${title}.pdf`);
     return true;
   }

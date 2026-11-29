@@ -8,7 +8,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Camera, RefreshCw, Check, X, RotateCw, Sparkles, Upload, FileText, User, Receipt, FolderCheck, AlertCircle } from "lucide-react"
 import { toast } from "sonner"
 import { db } from "@/lib/firebase"
-import { collection, setDoc, doc, serverTimestamp } from "firebase/firestore"
+import { collection, setDoc, doc, serverTimestamp } from "@/lib/sandboxFirestore"
 
 export interface ScannedSecretariaFile {
   id: string

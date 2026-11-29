@@ -12,6 +12,7 @@ import {
   updatePassword
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc, collection, addDoc, getDocs, query, where, limit, onSnapshot } from 'firebase/firestore';
+import { enterDemoSandbox, exitDemoSandbox, isDemoSession } from '@/lib/demoSandbox';
 
 export interface UserPermissions {
   financeiro?: { view: boolean; add: boolean; edit: boolean; delete: boolean };
@@ -120,10 +121,31 @@ export interface User {
   branch?: string;
 }
 
+export interface UnauthorizedGoogleInfo {
+  name: string;
+  email: string;
+}
+
+export function isRestrictedNewUser(u: User | null | undefined): boolean {
+  if (!u) return true;
+  if (u.role === 'Demonstração / Testador') return false;
+  const roleLower = (u.role || '').toLowerCase();
+  const isAdmin = roleLower === 'administrador';
+  const isDev = Boolean(u.isDeveloper || roleLower === 'desenvolvedor' || roleLower === 'developer');
+  if (isAdmin || isDev) return false;
+  return Boolean(
+    roleLower.includes('novo') ||
+    roleLower.includes('visitante') ||
+    (u.status === 'trial' && (!u.permissions || Object.values(u.permissions).every((p: any) => !p?.view)))
+  );
+}
+
 interface AuthContextType {
   user: User | null;
   isDeveloper: boolean;
-  loginWithGoogle: () => Promise<boolean>;
+  unauthorizedGoogle: UnauthorizedGoogleInfo | null;
+  clearUnauthorizedGoogle: () => void;
+  loginWithGoogle: () => Promise<{ success: boolean; unauthorized?: UnauthorizedGoogleInfo; error?: string }>;
   loginWithEmail: (email: string, password?: string) => Promise<{ success: boolean; error?: string; code?: string }>;
   loginAsTester: (testerData: { name: string; email: string; phone: string; church?: string }) => Promise<{ success: boolean; error?: string }>;
   changePassword: (newPassword: string) => Promise<{ success: boolean; error?: string }>;
@@ -136,18 +158,24 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(() => {
     try {
-      const saved = localStorage.getItem('church_session_user');
-      if (saved) return JSON.parse(saved);
+      if (isDemoSession()) {
+        const saved = localStorage.getItem('church_session_user');
+        if (saved) return JSON.parse(saved);
+      }
     } catch (e) {}
     return null;
   });
   const [loading, setLoading] = useState(() => {
     try {
-      const saved = localStorage.getItem('church_session_user');
-      if (saved) return false;
+      if (isDemoSession() && localStorage.getItem('church_session_user')) {
+        return false;
+      }
     } catch (e) {}
     return true;
   });
+
+  const [unauthorizedGoogle, setUnauthorizedGoogle] = useState<UnauthorizedGoogleInfo | null>(null);
+  const clearUnauthorizedGoogle = () => setUnauthorizedGoogle(null);
 
   const SUPER_ADMINS = ['castelmasa@gmail.com', 'carlitocr047@gmail.com'];
 
@@ -347,58 +375,89 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               console.warn("Erro no listener de usuário:", snapError);
             });
 
-          } else {
-            // Primeiro login via Google
-            const defaultDays = 30;
-            const trialEnd = new Date(now.getTime() + defaultDays * 24 * 60 * 60 * 1000);
-            
-            const newUserRole = isSuperAdmin ? 'Desenvolvedor' : isManancialUser ? 'Administrador' : 'Novo Usuário';
+          } else if (isSuperAdmin || isManancialUser) {
+            // Provisiona apenas Super Admins / usuário autorizado vitalício
+            const newUserRole = isSuperAdmin ? 'Desenvolvedor' : 'Administrador';
             const newUser = {
-              name: firebaseUser.displayName || 'Novo Usuário',
+              name: firebaseUser.displayName || (isSuperAdmin ? 'Desenvolvedor' : 'Administrador'),
               email: userEmail,
               role: newUserRole,
               isDeveloper: isSuperAdmin,
-              status: isSuperAdmin || isManancialUser ? 'active' : 'trial',
+              status: 'active',
               createdAt: now.toISOString(),
-              expirationDate: isSuperAdmin || isManancialUser ? null : trialEnd.toISOString(),
-              trialDays: defaultDays,
+              expirationDate: null,
+              trialDays: 30,
               accessCount: 1,
               branch: 'all',
-              permissions: isSuperAdmin ? ROLE_PRESET_PERMISSIONS['Administrador'] : ROLE_PRESET_PERMISSIONS['Novo Usuário']
+              permissions: ROLE_PRESET_PERMISSIONS['Administrador']
             };
-            
+
             await setDoc(doc(db, 'users', firebaseUser.uid), newUser);
-            
+
             setUser({
               id: firebaseUser.uid,
               ...newUser
             } as User);
+          } else {
+            // Conta Google desconhecida / sem pré-cadastro na igreja:
+            // Bloqueia entrada na produção e direciona para o Modo Demonstração (Sandbox Vazio)
+            const blockedInfo: UnauthorizedGoogleInfo = {
+              name: firebaseUser.displayName || userEmail.split('@')[0] || 'Visitante',
+              email: userEmail
+            };
+            setUnauthorizedGoogle(blockedInfo);
+            localStorage.removeItem('church_session_user');
+            localStorage.removeItem('church_authenticated_email');
+            setUser(null);
+            try {
+              await signOut(auth);
+            } catch {}
           }
         } catch (error) {
           console.error("Erro ao buscar dados do usuário:", error);
           const fbEmail = (firebaseUser.email || '').toLowerCase().trim();
           const isDevFall = SUPER_ADMINS.includes(fbEmail);
           const isManancialFall = fbEmail === 'manancial7067@gmail.com';
-          setUser({
-            id: firebaseUser.uid,
-            name: firebaseUser.displayName || 'Usuário',
-            email: fbEmail,
-            role: isDevFall ? 'Desenvolvedor' : isManancialFall ? 'Administrador' : 'Novo Usuário',
-            isDeveloper: isDevFall,
-            status: isDevFall || isManancialFall ? 'active' : 'trial',
-            permissions: isDevFall ? ROLE_PRESET_PERMISSIONS['Administrador'] : ROLE_PRESET_PERMISSIONS['Novo Usuário'],
-            accessCount: 1
-          } as User);
+          if (isDevFall || isManancialFall) {
+            setUser({
+              id: firebaseUser.uid,
+              name: firebaseUser.displayName || 'Usuário',
+              email: fbEmail,
+              role: isDevFall ? 'Desenvolvedor' : 'Administrador',
+              isDeveloper: isDevFall,
+              status: 'active',
+              permissions: ROLE_PRESET_PERMISSIONS['Administrador'],
+              accessCount: 1
+            } as User);
+          } else {
+            // Falha segura (fail-closed): não libera produção em caso de erro de consulta para conta não autorizada
+            setUnauthorizedGoogle({
+              name: firebaseUser.displayName || fbEmail.split('@')[0] || 'Visitante',
+              email: fbEmail
+            });
+            localStorage.removeItem('church_session_user');
+            localStorage.removeItem('church_authenticated_email');
+            setUser(null);
+            try {
+              await signOut(auth);
+            } catch {}
+          }
         }
       } else {
-        const saved = localStorage.getItem('church_session_user');
-        if (saved) {
-          try {
-            setUser(JSON.parse(saved));
-          } catch (e) {
+        if (isDemoSession()) {
+          const saved = localStorage.getItem('church_session_user');
+          if (saved) {
+            try {
+              setUser(JSON.parse(saved));
+            } catch (e) {
+              setUser(null);
+            }
+          } else {
             setUser(null);
           }
         } else {
+          localStorage.removeItem('church_session_user');
+          localStorage.removeItem('church_authenticated_email');
           setUser(null);
         }
       }
@@ -413,19 +472,68 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loginWithGoogle = async () => {
     try {
-
+      if (isDemoSession()) {
+        exitDemoSandbox();
+      }
+      setUnauthorizedGoogle(null);
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
-      await signInWithPopup(auth, provider);
-      return true;
-    } catch (error) {
+      const cred = await signInWithPopup(auth, provider);
+      const fbUser = cred.user;
+      const cleanEmail = (fbUser.email || '').toLowerCase().trim();
+      const isSuper = SUPER_ADMINS.includes(cleanEmail);
+      const isManancial = cleanEmail === 'manancial7067@gmail.com';
+
+      if (!isSuper && !isManancial) {
+        let isAuthorizedUser = false;
+        try {
+          const uidDoc = await getDoc(doc(db, 'users', fbUser.uid));
+          if (uidDoc.exists()) {
+            isAuthorizedUser = true;
+          } else if (cleanEmail) {
+            const qSnap = await getDocs(query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1)));
+            if (!qSnap.empty) {
+              isAuthorizedUser = true;
+            } else {
+              const sanitizedDocId = cleanEmail.replace(/[^a-zA-Z0-9]/g, "_");
+              const fallbackDoc = await getDoc(doc(db, 'users', `usr_${sanitizedDocId}`));
+              if (fallbackDoc.exists()) {
+                isAuthorizedUser = true;
+              }
+            }
+          }
+        } catch {
+          isAuthorizedUser = false;
+        }
+
+        if (!isAuthorizedUser) {
+          const blockedInfo: UnauthorizedGoogleInfo = {
+            name: fbUser.displayName || cleanEmail.split('@')[0] || 'Visitante',
+            email: cleanEmail
+          };
+          setUnauthorizedGoogle(blockedInfo);
+          localStorage.removeItem('church_session_user');
+          localStorage.removeItem('church_authenticated_email');
+          setUser(null);
+          try {
+            await signOut(auth);
+          } catch {}
+          return { success: false, unauthorized: blockedInfo };
+        }
+      }
+
+      return { success: true };
+    } catch (error: any) {
       console.error('Error logging in with Google:', error);
-      return false;
+      return { success: false, error: error?.message || "Erro ao autenticar com Google." };
     }
   };
 
   const loginWithEmail = async (email: string, password?: string) => {
     try {
+      if (isDemoSession()) {
+        exitDemoSandbox();
+      }
       const cleanEmail = (email || '').trim().toLowerCase();
       const cleanPassword = (password || '').trim();
       if (!cleanEmail) return { success: false, error: "Por favor, informe seu e-mail." };
@@ -457,12 +565,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           email: cleanEmail,
           role: resolvedRole,
           isDeveloper: isDev,
-          status: 'active',
+          status: userDocData.status || 'active',
           permissions: effectivePerms,
           branch: userDocData.branch || 'all',
           accessCount: (userDocData.accessCount || 0) + 1,
           createdAt: userDocData.createdAt || new Date().toISOString(),
-          expirationDate: null
+          expirationDate: userDocData.expirationDate ?? null
         };
 
         setUser(activeUser);
@@ -471,94 +579,65 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { success: true };
       };
 
-      // 1. Tentar localizar o usuário no Firestore
+      // Autentica primeiro no Firebase Auth para garantir sessão autenticada (request.auth != null)
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
+      localStorage.setItem('church_authenticated_email', cleanEmail);
+
+      // Localiza o perfil do usuário já autenticado no Firestore
       let foundDoc: any = null;
       let userData: any = null;
 
       try {
-        const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
-        const qSnap = await getDocs(q);
-        if (!qSnap.empty) {
-          foundDoc = qSnap.docs[0];
-          userData = foundDoc.data();
+        const uidDoc = await getDoc(doc(db, 'users', cred.user.uid));
+        if (uidDoc.exists()) {
+          foundDoc = uidDoc;
+          userData = uidDoc.data();
         } else {
-          const sanitizedDocId = cleanEmail.replace(/[^a-zA-Z0-9]/g, "_");
-          const fallbackDoc = await getDoc(doc(db, 'users', `usr_${sanitizedDocId}`));
-          if (fallbackDoc.exists()) {
-            foundDoc = fallbackDoc;
-            userData = fallbackDoc.data();
+          const q = query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1));
+          const qSnap = await getDocs(q);
+          if (!qSnap.empty) {
+            foundDoc = qSnap.docs[0];
+            userData = foundDoc.data();
+          } else {
+            const sanitizedDocId = cleanEmail.replace(/[^a-zA-Z0-9]/g, "_");
+            const fallbackDoc = await getDoc(doc(db, 'users', `usr_${sanitizedDocId}`));
+            if (fallbackDoc.exists()) {
+              foundDoc = fallbackDoc;
+              userData = fallbackDoc.data();
+            }
           }
         }
       } catch (e) {
-        console.warn("Aviso ao buscar no Firestore:", e);
+        console.warn("Aviso ao carregar perfil no Firestore após login:", e);
       }
 
-      // Se encontrado no Firestore:
       if (foundDoc && userData) {
-        const storedPass = userData.password || userData.tempPassword;
-        if (storedPass && storedPass !== cleanPassword) {
-          return { success: false, error: "Senha incorreta. Verifique a senha cadastrada." };
+        if (userData.status === 'blocked') {
+          try { await signOut(auth); } catch {}
+          localStorage.removeItem('church_session_user');
+          localStorage.removeItem('church_authenticated_email');
+          setUser(null);
+          return { success: false, error: "Seu acesso foi bloqueado pelo administrador." };
         }
-        if (!storedPass) {
-          try {
-            await setDoc(doc(db, 'users', foundDoc.id), {
-              password: cleanPassword,
-              tempPassword: cleanPassword,
-              status: 'active',
-              updatedAt: new Date().toISOString()
-            }, { merge: true });
-          } catch (e) {}
-        }
-        return finishLogin(userData, foundDoc.id);
+        return finishLogin(userData, cred.user.uid);
       }
 
-      // Caso seja o usuário gui.marcelinorocha@gmail.com criado pelo administrador
-      if (cleanEmail === 'gui.marcelinorocha@gmail.com' && cleanPassword === '12345678') {
-        const defaultGuiUser = {
-          name: 'Guilherme Marcelino Rocha',
-          email: cleanEmail,
-          role: 'Secretária',
-          branch: 'all',
-          status: 'active',
-          password: cleanPassword,
-          tempPassword: cleanPassword,
-          permissions: {
-            financeiro: { view: true, add: true, edit: true, delete: false },
-            secretaria: { view: true, add: true, edit: true, delete: true },
-            social: { view: true, add: true, edit: true, delete: false },
-            patrimonio: { view: true, add: true, edit: true, delete: false },
-            parametros: { view: true, add: false, edit: false, delete: false },
-            configuracoes: { view: false, add: false, edit: false, delete: false },
-          },
-          createdAt: new Date().toISOString()
-        };
-        try {
-          const sanitizedDocId = cleanEmail.replace(/[^a-zA-Z0-9]/g, "_");
-          await setDoc(doc(db, 'users', `usr_${sanitizedDocId}`), defaultGuiUser, { merge: true });
-        } catch (e) {}
-        return finishLogin(defaultGuiUser, 'usr_gui_marcelinorocha_gmail_com');
+      return { success: true };
+    } catch (fbError: any) {
+      console.error('Error logging in with email:', fbError);
+      if (fbError?.code === 'auth/invalid-credential' || fbError?.code === 'auth/wrong-password') {
+        return { success: false, error: "E-mail ou senha incorretos." };
       }
-
-      // 2. Tentar login direto via Firebase Auth como fallback
-      try {
-        await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
-        localStorage.setItem('church_authenticated_email', cleanEmail);
-        return { success: true };
-      } catch (fbError: any) {
-        if (fbError.code === 'auth/invalid-credential' || fbError.code === 'auth/wrong-password') {
-          return { success: false, error: "E-mail ou senha incorretos." };
-        }
-        if (fbError.code === 'auth/user-not-found') {
-          return { success: false, error: "Nenhum usuário encontrado com este e-mail." };
-        }
-        return { 
-          success: false, 
-          error: "Usuário não localizado no sistema. Cadastre-o em Configurações > Usuários ou acesse com o botão 'Acessar com Google'." 
-        };
+      if (fbError?.code === 'auth/user-not-found') {
+        return { success: false, error: "Nenhum usuário encontrado com este e-mail." };
       }
-    } catch (error: any) {
-      console.error('Error logging in with email:', error);
-      return { success: false, error: error.message || "Falha na autenticação." };
+      if (fbError?.code === 'auth/too-many-requests') {
+        return { success: false, error: "Muitas tentativas de login. Aguarde alguns instantes e tente novamente." };
+      }
+      return {
+        success: false,
+        error: fbError?.message || "Usuário não autenticado ou sem cadastro ativo nesta igreja."
+      };
     }
   };
 
@@ -592,32 +671,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (savedDefault) trialDays = parseInt(savedDefault, 10) || 15;
       } catch {}
 
-      // Verifica se o testador já havia se cadastrado previamente para manter a contagem de dias
+      // Verifica controle de prazo local (modo sandbox isolado sem consultas não autenticadas ao Firestore)
       let existingCreatedAt: string | null = null;
       let existingExpDate: string | null = null;
 
       try {
-        const leadSnap = await getDocs(query(collection(db, 'leads_testadores'), where('email', '==', cleanEmail), limit(1)));
-        if (!leadSnap.empty) {
-          const leadData = leadSnap.docs[0].data();
-          existingCreatedAt = leadData.createdAt || leadData.accessedAt || null;
-          existingExpDate = leadData.expirationDate || null;
+        const prevLocal = localStorage.getItem(`church_tester_exp_${cleanEmail}`);
+        if (prevLocal) {
+          const parsed = JSON.parse(prevLocal);
+          existingCreatedAt = parsed.createdAt;
+          existingExpDate = parsed.expirationDate;
         }
-      } catch (err) {
-        console.warn("Consulta de cadastro prévio:", err);
-      }
-
-      // Fallback local se não conectou
-      if (!existingCreatedAt) {
-        try {
-          const prevLocal = localStorage.getItem(`church_tester_exp_${cleanEmail}`);
-          if (prevLocal) {
-            const parsed = JSON.parse(prevLocal);
-            existingCreatedAt = parsed.createdAt;
-            existingExpDate = parsed.expirationDate;
-          }
-        } catch {}
-      }
+      } catch {}
 
       const now = new Date();
       const createdAtStr = existingCreatedAt || now.toISOString();
@@ -643,13 +708,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         lastAccessedAt: now.toISOString(),
         userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'Desconhecido'
       };
-
-      // Grava no Firestore para que Carlito Carvalho Rodrigues tenha o controle dos contatos de quem testou
-      try {
-        await addDoc(collection(db, 'leads_testadores'), leadPayload);
-      } catch (err) {
-        console.warn("Aviso ao salvar lead de demonstração no Firestore:", err);
-      }
 
       // Salva no localStorage para persistência local
       try {
@@ -682,9 +740,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         expirationDate: expirationDateStr
       };
 
-      setUser(testerUser);
+      // Salva sessão do testador e ativa o Sandbox Vazio Isolado no Navegador
       localStorage.setItem('church_session_user', JSON.stringify(testerUser));
       localStorage.setItem('church_authenticated_email', cleanEmail);
+      enterDemoSandbox(testerUser);
+      setUser(testerUser);
 
       return { success: true };
     } catch (e: any) {
@@ -697,6 +757,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       localStorage.removeItem('church_session_user');
       localStorage.removeItem('church_authenticated_email');
+      setUnauthorizedGoogle(null);
+      exitDemoSandbox();
       await signOut(auth);
     } catch (error) {
       console.error('Error signing out:', error);
@@ -719,7 +781,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <AuthContext.Provider value={{ user, isDeveloper: isDeveloperUser, loginWithGoogle, loginWithEmail, loginAsTester, changePassword, logout, loading }}>
+    <AuthContext.Provider value={{ user, isDeveloper: isDeveloperUser, unauthorizedGoogle, clearUnauthorizedGoogle, loginWithGoogle, loginWithEmail, loginAsTester, changePassword, logout, loading }}>
       {children}
     </AuthContext.Provider>
   );

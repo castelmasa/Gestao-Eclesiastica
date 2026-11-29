@@ -57,6 +57,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { downloadElementAsPdf, downloadElementAsImage, openElementInNewTabForPrint } from "@/lib/printUtils";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
+import { useBranch } from "@/contexts/BranchContext";
 import {
   CarteirinhaThemeConfig,
   PRESET_THEMES,
@@ -67,7 +68,7 @@ import {
   isObreiroAltarRole,
   calculateValidityText,
 } from "@/lib/carteirinhaThemeHelper";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { doc, getDoc, setDoc } from "@/lib/sandboxFirestore";
 import { db } from "@/lib/firebase";
 import { BrasaoWatermark } from "./BrasaoWatermark";
 import { removeImageBackground } from "@/lib/imageBackgroundRemover";
@@ -179,13 +180,28 @@ export function CarteirinhaDigitalModal({
     }
   }, [activeMember]);
 
+  const { activeBranch, branches } = useBranch();
+  const [configVersion, setConfigVersion] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
+  const targetBranchId = activeMember?.branchId || activeBranch || "all";
+
   const churchLeadership = useMemo(() => {
-    return getChurchLeadershipConfig(activeMember?.branchId || "all");
-  }, [activeMember?.branchId]);
+    return getChurchLeadershipConfig(targetBranchId, branches);
+  }, [targetBranchId, branches, isOpen, configVersion]);
 
   const registeredLogo = useMemo(() => {
-    return getRegisteredChurchLogo(activeMember?.branchId || "all");
-  }, [activeMember?.branchId]);
+    return getRegisteredChurchLogo(targetBranchId);
+  }, [targetBranchId, isOpen, configVersion]);
 
   const registrationNum =
     activeMember?.registrationNumber ||
@@ -198,8 +214,8 @@ export function CarteirinhaDigitalModal({
 
   const memberBaptismDate = formatBaptismDate(activeMember?.dataBatismo || activeMember?.baptismDate || activeMember?.dataBatismoAguas);
 
-  const pastorName = churchLeadership.pastor.name || "Carlito Carvalho Rodrigues";
-  const pastorPresidenteName = churchLeadership.pastorPresidente?.name || "Pr. Carlito Carvalho Rodrigues";
+  const pastorName = churchLeadership.pastor.name || "Pastor Titular";
+  const pastorPresidenteName = churchLeadership.pastorPresidente?.name || pastorName || "Pastor Presidente";
   const pastorLocalName = churchLeadership.pastorLocal?.name || pastorName;
   const pastorPresidenteSig = churchLeadership.pastorPresidente?.signatureUrl || "";
   const pastorLocalSig = churchLeadership.pastorLocal?.signatureUrl || churchLeadership.pastor?.signatureUrl || "";

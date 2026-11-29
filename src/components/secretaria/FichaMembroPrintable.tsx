@@ -69,7 +69,14 @@ export function FichaMembroPrintable({
 
   // Format dates into split boxes [D][D] [M][M] [A][A][A][A]
   const renderDateBoxes = (dateStr?: string) => {
-    let clean = (dateStr || "").replace(/\D/g, "")
+    const raw = (dateStr || "").trim()
+    let clean = ""
+    if (/^\d{4}-\d{2}-\d{2}/.test(raw)) {
+      const [yyyy, mm, dd] = raw.slice(0, 10).split("-")
+      clean = `${dd}${mm}${yyyy}`
+    } else {
+      clean = raw.replace(/\D/g, "")
+    }
     const d1 = clean[0] || ""
     const d2 = clean[1] || ""
     const m1 = clean[2] || ""
@@ -369,14 +376,14 @@ export function FichaMembroPrintable({
                 Cidade / UF:
               </span>
               <div className="flex-1 min-h-[24px] bg-slate-50 text-black px-2 py-0.5 font-semibold text-[10px] flex items-center border border-slate-700">
-                {d.cidade || "Valparaíso - SP"}
+                {d.cidade || ""}
               </div>
 
               <span className="font-black text-[11px] shrink-0 text-black uppercase ml-1">
                 CEP:
               </span>
               <div className="w-[100px] min-h-[24px] bg-slate-50 text-black px-2 py-0.5 font-mono font-semibold text-[10px] flex items-center border border-slate-700">
-                {d.cep || "16880-000"}
+                {d.cep || ""}
               </div>
             </div>
 
@@ -401,7 +408,7 @@ export function FichaMembroPrintable({
                   <span className="font-black text-[10px] shrink-0 text-black uppercase">
                     Validade Ficha:
                   </span>
-                  {renderDateBoxes(d.validade || "31/12/2026")}
+                  {renderDateBoxes(d.validade)}
                 </div>
               </div>
 
@@ -411,7 +418,7 @@ export function FichaMembroPrintable({
                     Cargo / Função:
                   </span>
                   <div className="flex-1 min-h-[26px] bg-slate-100 text-black px-2 py-0.5 font-black text-[11.5px] uppercase flex items-center border border-slate-700 tracking-wide">
-                    {d.cargo || "MEMBRO"}
+                    {d.cargo || ""}
                   </div>
                 </div>
 
@@ -419,7 +426,7 @@ export function FichaMembroPrintable({
                   <span className="font-black text-[10px] shrink-0 ml-2 text-black uppercase">
                     Expedição:
                   </span>
-                  {renderDateBoxes(d.expedida || new Date().toLocaleDateString("pt-BR"))}
+                  {renderDateBoxes(d.expedida)}
                 </div>
               </div>
             </div>

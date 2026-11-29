@@ -48,9 +48,10 @@ import {
   deleteDoc,
   doc,
   serverTimestamp
-} from "firebase/firestore";
+} from "@/lib/sandboxFirestore";
 import { printDocument, downloadElementAsPdf, downloadElementAsImage } from "@/lib/printUtils";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 
 export interface DirigenteCultoItem {
   id: string;
@@ -140,14 +141,25 @@ export function EscalaDirigentesModal({
     observacoes: ""
   });
 
-  // Configurações do Relatório
+  // Configurações do Relatório (Parâmetros)
+  const resolvedLeadership = useMemo(() => getChurchLeadershipConfig(activeBranchId), [activeBranchId, isOpen]);
   const [pastorResponsavel, setPastorResponsavel] = useState(() => {
-    return churchData?.pastorTitular || churchData?.pastor || "Pr. Carlito Carvalho Rodrigues";
+    return resolvedLeadership.pastor.name || churchData?.pastorTitular || churchData?.pastor || "Pastor Presidente / Titular";
   });
+
+  useEffect(() => {
+    const syncPastor = () => {
+      const fresh = getChurchLeadershipConfig(activeBranchId);
+      if (fresh.pastor.name) setPastorResponsavel(fresh.pastor.name);
+    };
+    if (isOpen) syncPastor();
+    window.addEventListener("churchConfigUpdated", syncPastor);
+    return () => window.removeEventListener("churchConfigUpdated", syncPastor);
+  }, [activeBranchId, isOpen]);
   const [versiculoBiblico, setVersiculoBiblico] = useState(DEFAULT_VERSE);
 
-  const churchLogo = getRegisteredChurchLogo(activeBranchId) || churchData?.logoDataUrl || null;
-  const churchName = churchData?.nome || `Igreja Evang. Pentecostal O Brasil para Cristo - ${activeBranchName}`;
+  const churchLogo = getRegisteredChurchLogo(activeBranchId) || resolvedLeadership.church.logoUrl || churchData?.logoDataUrl || null;
+  const churchName = resolvedLeadership.church.name || churchData?.nome || `Igreja Evang. Pentecostal O Brasil para Cristo - ${activeBranchName}`;
 
   // Sincroniza Tipos de Culto com Firestore
   useEffect(() => {
@@ -371,50 +383,49 @@ export function EscalaDirigentesModal({
       id: itemId
     };
 
+    // Atualiza estado local imediatamente (resposta instantânea)
+    setEscalas(prev => {
+      const exists = prev.findIndex(item => item.id === itemId);
+      let updated: DirigenteCultoItem[];
+      if (exists >= 0) {
+        updated = [...prev];
+        updated[exists] = payload;
+      } else {
+        updated = [...prev, payload];
+      }
+      updated.sort((a, b) => a.data.localeCompare(b.data) || a.horario.localeCompare(b.horario));
+      localStorage.setItem("escala_dirigentes_local", JSON.stringify(updated));
+      return updated;
+    });
+
+    toast.success(editingId ? "Culto atualizado com sucesso!" : "Culto cadastrado na escala!", { id: toastId });
+
+    // Reset formulário
+    setEditingId(null);
+    setFormData({
+      id: "",
+      data: formData.data,
+      horario: "19:00",
+      tipoCulto: tiposCultoList[0] || "Culto da Família & Celebração",
+      dirigente: "",
+      pregador: "",
+      oracaoInicial: "",
+      leituraPalavra: "",
+      oracaoDizimos: "",
+      bencaoApostolica: "",
+      observacoes: ""
+    });
+    setIsSaving(false);
+
+    // Sincroniza com Firestore em segundo plano
     try {
-      await setDoc(doc(db, "escalas_dirigentes", itemId), {
+      setDoc(doc(db, "escalas_dirigentes", itemId), {
         ...payload,
         branchId: activeBranchId,
         updatedAt: serverTimestamp()
-      });
-
-      // Atualiza estado local
-      setEscalas(prev => {
-        const exists = prev.findIndex(item => item.id === itemId);
-        let updated: DirigenteCultoItem[];
-        if (exists >= 0) {
-          updated = [...prev];
-          updated[exists] = payload;
-        } else {
-          updated = [...prev, payload];
-        }
-        updated.sort((a, b) => a.data.localeCompare(b.data) || a.horario.localeCompare(b.horario));
-        localStorage.setItem("escala_dirigentes_local", JSON.stringify(updated));
-        return updated;
-      });
-
-      toast.success(editingId ? "Culto atualizado com sucesso!" : "Culto cadastrado na escala!", { id: toastId });
-
-      // Reset formulário
-      setEditingId(null);
-      setFormData({
-        id: "",
-        data: formData.data,
-        horario: "19:00",
-        tipoCulto: tiposCultoList[0] || "Culto da Família & Celebração",
-        dirigente: "",
-        pregador: "",
-        oracaoInicial: "",
-        leituraPalavra: "",
-        oracaoDizimos: "",
-        bencaoApostolica: "",
-        observacoes: ""
-      });
+      }).catch(e => console.warn("Firestore background save warning:", e));
     } catch (err) {
-      console.error(err);
-      toast.error("Erro ao salvar no banco. Gravado localmente.", { id: toastId });
-    } finally {
-      setIsSaving(false);
+      console.warn(err);
     }
   };
 
@@ -425,21 +436,25 @@ export function EscalaDirigentesModal({
     const toastId = toast.loading("Removendo culto da escala...");
 
     try {
-      await deleteDoc(doc(db, "escalas_dirigentes", itemToDelete));
+      // Deleta do localStorage e estado primeiro para resposta instantânea
       setEscalas(prev => {
         const filtered = prev.filter(item => item.id !== itemToDelete);
         localStorage.setItem("escala_dirigentes_local", JSON.stringify(filtered));
         return filtered;
       });
+
+      // Tenta deletar do Firestore em segundo plano se for ID válido
+      if (itemToDelete && !itemToDelete.startsWith("dir_") && itemToDelete.length > 8) {
+        try {
+          await deleteDoc(doc(db, "escalas_dirigentes", itemToDelete));
+        } catch (e) {
+          console.warn("Firestore delete background warning:", e);
+        }
+      }
+
       toast.success("Culto removido da escala com sucesso!", { id: toastId });
     } catch (err) {
       console.error(err);
-      // Fallback local
-      setEscalas(prev => {
-        const filtered = prev.filter(item => item.id !== itemToDelete);
-        localStorage.setItem("escala_dirigentes_local", JSON.stringify(filtered));
-        return filtered;
-      });
       toast.success("Culto removido da escala.", { id: toastId });
     } finally {
       setIsDeleting(false);
@@ -465,8 +480,23 @@ export function EscalaDirigentesModal({
     return `${day}/${month}/${year} (${weekdays[d.getDay()]})`;
   };
 
+  const ensurePreviewMounted = async (): Promise<boolean> => {
+    if (document.getElementById("escala-dirigentes-print")) return true;
+    setActiveTab("preview");
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      if (document.getElementById("escala-dirigentes-print")) return true;
+    }
+    return Boolean(document.getElementById("escala-dirigentes-print"));
+  };
+
   // Impressão A4
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    const ready = await ensurePreviewMounted();
+    if (!ready) {
+      toast.error("Não foi possível carregar a folha de impressão.");
+      return;
+    }
     printDocument({
       elementId: "escala-dirigentes-print",
       title: `Escala_Dirigentes_Cultos_${activeBranchName.replace(/\s+/g, '_')}`
@@ -476,6 +506,11 @@ export function EscalaDirigentesModal({
   // Download PDF
   const handleDownloadPdf = async () => {
     const toastId = toast.loading("Gerando PDF da Escala de Dirigentes...");
+    const ready = await ensurePreviewMounted();
+    if (!ready) {
+      toast.error("Folha de impressão não disponível.", { id: toastId });
+      return;
+    }
     const success = await downloadElementAsPdf(
       "escala-dirigentes-print",
       `Escala_Dirigentes_${activeBranchName.replace(/\s+/g, '_')}.pdf`
@@ -490,6 +525,11 @@ export function EscalaDirigentesModal({
   // Download Imagem (PNG)
   const handleDownloadImage = async () => {
     const toastId = toast.loading("Gerando imagem PNG da escala...");
+    const ready = await ensurePreviewMounted();
+    if (!ready) {
+      toast.error("Folha de visualização não disponível.", { id: toastId });
+      return;
+    }
     const success = await downloadElementAsImage(
       "escala-dirigentes-print",
       `Escala_Dirigentes_${activeBranchName.replace(/\s+/g, '_')}.png`

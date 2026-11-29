@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { useBranch } from "@/contexts/BranchContext";
 import { db } from "@/lib/firebase";
-import { collection, addDoc, serverTimestamp } from "firebase/firestore";
+import { collection, addDoc, serverTimestamp } from "@/lib/sandboxFirestore";
 import { executeDbOperation } from "@/lib/firebaseHelper";
 import { parseVCardString, ParsedContact } from "@/lib/vcardParser";
 import { 

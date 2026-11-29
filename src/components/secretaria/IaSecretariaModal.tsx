@@ -116,7 +116,7 @@ export function IaSecretariaModal({
   const [dataAta, setDataAta] = useState(() => new Date().toLocaleDateString("pt-BR"));
   const [horarioAta, setHorarioAta] = useState("19:30h");
   const [localAta, setLocalAta] = useState(activeBranchName);
-  const [presidenteAta, setPresidenteAta] = useState(() => resolvedConfig?.pastorTitular || "Pr. Samuel de Oliveira");
+  const [presidenteAta, setPresidenteAta] = useState(() => resolvedConfig?.pastorTitular || "Pastor Titular / Presidente");
   const [secretarioAta, setSecretarioAta] = useState(() => resolvedConfig?.secretario1 || "Secretaria Geral");
   const [pautaAta, setPautaAta] = useState("1) Leitura e aprovação do balancete financeiro; 2) Relatório das atividades dos departamentos; 3) Consagração de novos obreiros.");
   const [deliberacoesAta, setDeliberacoesAta] = useState("As contas foram aprovadas por unanimidade pelo plenário de membros conforme parecer da comissão fiscal.");
@@ -301,7 +301,7 @@ export function IaSecretariaModal({
     sig2Img?: string;
     customDate?: string;
   }) => {
-    const pastor = options?.sig1Name || resolvedConfig.pastorTitular || "Pr. Samuel de Oliveira";
+    const pastor = options?.sig1Name || resolvedConfig.pastorTitular || "Pastor Titular / Presidente";
     const pastorRole = options?.sig1Role || "Pastor Titular / Presidente";
     const pastorSig = options?.sig1Img !== undefined ? options.sig1Img : resolvedConfig.pastorSignatureUrl;
 
@@ -387,7 +387,7 @@ export function IaSecretariaModal({
           destinoIgreja,
           cidadeDestino,
           motivo: motivoCarta,
-          pastorName: resolvedConfig?.pastorTitular || churchData?.pastorTitular || "Pr. Samuel de Oliveira"
+          pastorName: resolvedConfig?.pastorTitular || churchData?.pastorTitular || "Pastor Titular / Presidente"
         }
       });
       setCartaGerada(data);

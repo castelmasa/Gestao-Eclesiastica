@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { MetricCard } from '@/components/common/MetricCard';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -32,10 +33,11 @@ import {
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useBranch } from '@/contexts/BranchContext';
+import { matchesBranch } from '@/lib/branchUtils';
 import { printDocument, downloadElementAsPdf } from '@/lib/printUtils';
 import { getChurchLeadershipConfig } from '@/lib/churchConfigHelper';
 import { db } from '@/lib/firebase';
-import { collection, onSnapshot, addDoc, deleteDoc, doc, updateDoc } from 'firebase/firestore';
+import { collection, onSnapshot, addDoc, deleteDoc, doc, updateDoc } from "@/lib/sandboxFirestore";
 
 export interface PastoralRecord {
   id: string;
@@ -67,7 +69,19 @@ export interface PrayerRequest {
 export function AreaPastoral() {
   const { user } = useAuth();
   const { activeBranch, branches, activeBranchObj } = useBranch();
-  const leadership = useMemo(() => getChurchLeadershipConfig(activeBranch, branches), [activeBranch, branches]);
+  const [configVersion, setConfigVersion] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
+  const leadership = useMemo(() => getChurchLeadershipConfig(activeBranch, branches), [activeBranch, branches, configVersion]);
 
   // Verificar permissão pastoral
   const hasPastoralAccess = useMemo(() => {
@@ -131,7 +145,8 @@ export function AreaPastoral() {
     }
   });
 
-  // Filtros e busca
+  // Filtros, abas e busca
+  const [activeTab, setActiveTab] = useState('historico');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('all');
 
@@ -161,7 +176,13 @@ export function AreaPastoral() {
   const [fichaSelectedMemberId, setFichaSelectedMemberId] = useState('');
   const [fichaManualName, setFichaManualName] = useState('');
   const [fichaDataVisita, setFichaDataVisita] = useState(() => new Date().toLocaleDateString('pt-BR'));
-  const [fichaPastor, setFichaPastor] = useState(() => leadership.pastor.name || user?.name || 'Pr. Titular');
+  const [fichaPastor, setFichaPastor] = useState(() => leadership.pastor.name || user?.name || 'Pastor Presidente / Titular');
+
+  useEffect(() => {
+    if (leadership.pastor.name) {
+      setFichaPastor(leadership.pastor.name);
+    }
+  }, [leadership.pastor.name, activeBranch]);
   const [fichaMotivo, setFichaMotivo] = useState('Acompanhamento e cuidado espiritual no lar');
   const [fichaVersiculos, setFichaVersiculos] = useState('Salmo 23; Filipenses 4:6-7; Josué 1:9');
   const [fichaPedidosOracao, setFichaPedidosOracao] = useState('Paz na família, saúde, fortalecimento na fé e unção');
@@ -331,6 +352,8 @@ export function AreaPastoral() {
   // Registros filtrados
   const filteredRecords = useMemo(() => {
     return pastoralRecords.filter(r => {
+      if (!matchesBranch(r, activeBranch, branches)) return false;
+
       const matchesSearch = searchTerm === '' || 
         r.personName.toLowerCase().includes(searchTerm.toLowerCase()) ||
         r.notes.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -339,7 +362,7 @@ export function AreaPastoral() {
       const matchesType = filterType === 'all' || r.type === filterType;
       return matchesSearch && matchesType;
     });
-  }, [pastoralRecords, searchTerm, filterType]);
+  }, [pastoralRecords, activeBranch, branches, searchTerm, filterType]);
 
   // Se o usuário não tem permissão pastoral, renderizar tela de bloqueio eclesiástico
   if (!hasPastoralAccess && !isUnlocked) {
@@ -392,35 +415,26 @@ export function AreaPastoral() {
   return (
     <div className="container mx-auto p-4 sm:p-6 space-y-6">
       {/* Header do Módulo Pastoral */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-gradient-to-r from-amber-500/10 via-primary/5 to-transparent p-5 sm:p-6 rounded-2xl border border-amber-500/20 shadow-xs">
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2.5 rounded-xl bg-amber-600 text-white shadow-sm">
-              <ShieldCheck className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground flex items-center gap-2">
-                Área Exclusiva do Pastor
-              </h1>
-              <p className="text-xs sm:text-sm text-muted-foreground font-medium">
-                Gabinete Ministerial • Cuidado, Acompanhamento das Ovelhas e Fichas Oficiais
-              </p>
-            </div>
-          </div>
-          <div className="pt-1 flex items-center gap-2">
-            <Badge variant="outline" className="text-[11px] border-amber-500/40 text-amber-700 dark:text-amber-300 bg-amber-500/5">
-              🔒 Sigilo Ministerial & Eclesiástico Ativo
-            </Badge>
-            <Badge variant="secondary" className="text-[11px]">
-              {leadership.pastor.name || "Pr. Titular"} ({activeBranchObj?.name || "Sede"})
-            </Badge>
-          </div>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-border/70">
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground font-['Outfit',sans-serif]">
+            Área Pastoral
+          </h1>
+          <p className="text-xs sm:text-sm text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="font-medium text-foreground/90">{activeBranchObj?.name || "Congregação Sede"}</span>
+            <span aria-hidden="true">·</span>
+            <span>{leadership.pastor.name || "Pr. Titular"}</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-medium">
+              <Lock className="w-3 h-3" /> Sigilo ministerial ativo
+            </span>
+          </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button 
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
             onClick={() => setIsNewRecordModalOpen(true)}
-            className="bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-sm text-xs sm:text-sm"
+            className="bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-xs text-xs sm:text-sm h-9 sm:h-10 px-4 rounded-xl whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4 mr-1.5" />
             Novo Atendimento Pastoral
@@ -428,8 +442,68 @@ export function AreaPastoral() {
         </div>
       </div>
 
+      {/* Cards Interativos do Gabinete Pastoral */}
+      {(() => {
+        const branchRecords = pastoralRecords.filter(r => matchesBranch(r, activeBranch, branches));
+        const branchPrayers = prayerRequests.filter(p => matchesBranch(p, activeBranch, branches));
+        const followUpScheduled = branchRecords.filter(r => !!r.followUpDate).length;
+        const activePrayersCount = branchPrayers.filter(p => p.status === 'em_oracao').length;
+        const victoriesCount = branchPrayers.filter(p => p.status === 'vitoria').length;
+
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <MetricCard
+              title="Atendimentos & Visitas"
+              value={branchRecords.length.toLocaleString("pt-BR")}
+              subtitle="Registros no gabinete pastoral"
+              icon={HeartHandshake}
+              tone="amber"
+              active={activeTab === "historico"}
+              footerLeft="Aconselhamento e visitas"
+              actionLabel="Ver histórico"
+              onClick={() => setActiveTab("historico")}
+            />
+
+            <MetricCard
+              title="Retornos Agendados"
+              value={followUpScheduled.toLocaleString("pt-BR")}
+              subtitle="Visitas com acompanhamento futuro"
+              icon={Clock}
+              tone="blue"
+              footerLeft="Agenda de cuidado pastoral"
+              actionLabel="Ver atendimentos"
+              onClick={() => setActiveTab("historico")}
+            />
+
+            <MetricCard
+              title="Pedidos em Oração"
+              value={activePrayersCount.toLocaleString("pt-BR")}
+              subtitle="Intercessões ativas no livro"
+              icon={Sparkles}
+              tone="violet"
+              active={activeTab === "intercessao"}
+              footerLeft={`${branchPrayers.length} pedidos no total`}
+              actionLabel="Abrir livro"
+              onClick={() => setActiveTab("intercessao")}
+            />
+
+            <MetricCard
+              title="Vitórias Alcançadas"
+              value={victoriesCount.toLocaleString("pt-BR")}
+              subtitle="Testemunhos de oração respondida"
+              icon={CheckCircle2}
+              tone="emerald"
+              progress={branchPrayers.length > 0 ? Math.round((victoriesCount / branchPrayers.length) * 100) : 0}
+              footerLeft="Gratidão e testemunhos"
+              actionLabel="Ver vitórias"
+              onClick={() => setActiveTab("intercessao")}
+            />
+          </div>
+        );
+      })()}
+
       {/* Tabs Principais com layout adaptativo sem sobreposição */}
-      <Tabs defaultValue="historico" className="space-y-6">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
         <TabsList className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 w-full h-auto p-2 bg-muted/60 rounded-2xl border border-border/50">
           <TabsTrigger 
             value="historico" 
@@ -957,8 +1031,11 @@ export function AreaPastoral() {
                         <span className="font-bold text-[9px] uppercase block mt-1">{fichaNomeExibido || "Pessoa Atendida / Representante Familiar"}</span>
                         <span className="text-[7.5px] text-gray-600 block">Assinatura da Pessoa ou Familiar</span>
                       </div>
-                      <div>
-                        <div className="border-b border-black min-h-[18px]"></div>
+                      <div className="flex flex-col items-center justify-end">
+                        {leadership.pastor.signatureUrl && (
+                          <img src={leadership.pastor.signatureUrl} alt="Assinatura Pastor" className="h-9 w-auto object-contain mb-0.5" />
+                        )}
+                        <div className="w-full border-b border-black min-h-[18px]"></div>
                         <span className="font-bold text-[9px] uppercase block mt-1">{fichaPastor}</span>
                         <span className="text-[7.5px] text-gray-600 block">Pastor Titular / Ministro Responsável</span>
                       </div>

@@ -1,10 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
-import { db } from '@/lib/firebase';
-import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc } from 'firebase/firestore';
+import { auth, db } from '@/lib/firebase';
+import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc } from "@/lib/sandboxFirestore";
 import { toast } from 'sonner';
 import { executeDbOperation } from '@/lib/firebaseHelper';
 import { useAuth } from '@/contexts/AuthContext';
-import { getBranchDisplayName } from '@/lib/branchUtils';
+import { getBranchDisplayName, isSedeBranch } from '@/lib/branchUtils';
+import { isDemoSession, getDemoChurchName, DEMO_MODE_CHANGED_EVENT } from '@/lib/demoSandbox';
 
 export interface Branch {
   id: string;
@@ -35,23 +36,52 @@ interface BranchContextType {
 
 const BranchContext = createContext<BranchContextType | undefined>(undefined);
 
+function getDefaultSedeBranch(): Branch {
+  if (isDemoSession()) {
+    return { id: 'sede', name: getDemoChurchName(), type: 'sede', address: '' };
+  }
+  return {
+    id: 'sede',
+    name: 'Igreja Evangélica Pentecostal O Brasil para Cristo',
+    type: 'sede',
+    address: 'Rua Bartolomeu Bueno, Nº 629 - Santa Casa - Valparaiso - SP'
+  };
+}
+
 export function BranchProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
+  const [sandboxVersion, setSandboxVersion] = useState(0);
+
+  useEffect(() => {
+    const onDemoChanged = () => {
+      setSandboxVersion(v => v + 1);
+      setActiveBranchState(localStorage.getItem('churchActiveBranch') || 'all');
+    };
+    window.addEventListener(DEMO_MODE_CHANGED_EVENT, onDemoChanged);
+    return () => window.removeEventListener(DEMO_MODE_CHANGED_EVENT, onDemoChanged);
+  }, []);
   
   const [activeBranch, setActiveBranchState] = useState(() => {
     return localStorage.getItem('churchActiveBranch') || 'all';
   });
   
-  const [branches, setBranches] = useState<Branch[]>([
-    { id: 'sede', name: 'Igreja Evangélica Pentecostal O Brasil para Cristo', type: 'sede', address: 'Rua Bartolomeu Bueno, Nº 629 - Santa Casa - Valparaiso - SP' }
-  ]);
+  const [branches, setBranches] = useState<Branch[]>(() => [getDefaultSedeBranch()]);
 
-  // Checar se o usuário logado possui restrição a uma filial específica
+  // Checar se o usuário logado possui restrição a uma congregação (filial) específica.
+  // Regra Sede Única + Congregações:
+  // - Administrador / Desenvolvedor: acesso irrestrito a todas.
+  // - Usuário vinculado a "all" (Todas) OU vinculado à Sede (Matriz): pode navegar entre Sede, Consolidado e todas as Congregações (conforme permissões dos módulos).
+  // - Usuário vinculado a uma Filial/Congregação específica: fica travado estritamente na congregação atribuída.
   const isRestricted = useMemo(() => {
     if (!user) return false;
-    if (user.role === 'Administrador') return false;
-    return !!(user.branch && user.branch !== 'all');
-  }, [user]);
+    const roleLower = (user.role || '').toLowerCase();
+    if (roleLower === 'administrador' || user.isDeveloper || roleLower === 'desenvolvedor' || roleLower === 'developer') {
+      return false;
+    }
+    if (!user.branch || user.branch === 'all') return false;
+    if (isSedeBranch(user.branch, branches)) return false;
+    return true;
+  }, [user, branches]);
 
   const userRestrictedBranch = isRestricted ? user?.branch : undefined;
 
@@ -73,6 +103,7 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
   };
 
   useEffect(() => {
+    const demoActive = isDemoSession();
     const savedLocal = localStorage.getItem('churchBranches');
     if (savedLocal) {
       try {
@@ -81,6 +112,12 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
           setBranches(parsed);
         }
       } catch (e) {}
+    } else {
+      setBranches([getDefaultSedeBranch()]);
+    }
+
+    if (!demoActive && (!user || !auth.currentUser)) {
+      return;
     }
 
     const unsubscribe = onSnapshot(collection(db, "branches"), (snapshot) => {
@@ -89,7 +126,7 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
       snapshot.forEach(doc => {
         const branchData = doc.data() as Branch;
         let addr = branchData.address;
-        if (branchData.type === 'sede' && (!addr || addr.includes('Geraldi'))) {
+        if (!demoActive && branchData.type === 'sede' && (!addr || addr.includes('Geraldi'))) {
           addr = 'Rua Bartolomeu Bueno, Nº 629 - Santa Casa - Valparaiso - SP';
         }
         if (branchData.type === 'sede') hasSede = true;
@@ -98,7 +135,7 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
       
       // Se não houver sede no banco, manter uma padrão na lista
       if (!hasSede && data.length === 0) {
-         const defaultList: Branch[] = [{ id: 'sede', name: 'Igreja Evangélica Pentecostal O Brasil para Cristo', type: 'sede', address: 'Rua Bartolomeu Bueno, Nº 629 - Santa Casa - Valparaiso - SP' }];
+         const defaultList: Branch[] = [getDefaultSedeBranch()];
          setBranches(defaultList);
          localStorage.setItem('churchBranches', JSON.stringify(defaultList));
       } else {
@@ -116,7 +153,7 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [user?.id, sandboxVersion]);
 
   const activeBranchObj = useMemo(() => {
     if (activeBranch === 'all') return undefined;
@@ -128,6 +165,13 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
   }, [activeBranch, branches]);
 
   const addBranch = async (branchData: Omit<Branch, 'id'>) => {
+    if (branchData.type === 'sede') {
+      const existingSede = branches.find(b => b.type === 'sede');
+      if (existingSede) {
+        toast.warning(`Já existe uma Sede Principal cadastrada ("${existingSede.name}"). Cadastre as demais igrejas como Filial / Congregação.`);
+        return;
+      }
+    }
     const res = await executeDbOperation({
       operation: async () => addDoc(collection(db, 'branches'), branchData),
       actionName: "Criação de Congregação",
@@ -145,6 +189,13 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateBranch = async (id: string, branchData: Partial<Branch>) => {
+    if (branchData.type === 'sede') {
+      const existingOtherSede = branches.find(b => b.type === 'sede' && b.id !== id);
+      if (existingOtherSede) {
+        toast.warning(`Já existe uma Sede Principal ("${existingOtherSede.name}"). Apenas uma Sede pode existir na hierarquia.`);
+        return;
+      }
+    }
     const res = await executeDbOperation({
       operation: async () => setDoc(doc(db, 'branches', id), branchData, { merge: true }),
       actionName: "Edição de Congregação",

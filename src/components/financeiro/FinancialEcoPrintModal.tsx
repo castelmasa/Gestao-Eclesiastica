@@ -6,7 +6,11 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Printer, Download, EyeOff, Eye } from "lucide-react"
 import { toast } from "sonner"
-import { getRegisteredChurchLogo, drawChurchLogoInPdf, drawSafeChurchReportHeader, drawFinancialReportSignatures } from "@/lib/churchLogoHelper"
+import { getRegisteredChurchLogo, drawChurchLogoInPdf, drawSafeChurchReportHeader, drawFinancialReportSignatures, isFallbackDefaultLogo } from "@/lib/churchLogoHelper"
+import { getResolvedReportChurchConfig } from "@/lib/churchConfigHelper"
+import { mergeChurchConfigs } from "@/lib/churchConfigSync"
+import { useBranch } from "@/contexts/BranchContext"
+import { isDemoSession, getDemoChurchName } from "@/lib/demoSandbox"
 import jsPDF from "jspdf"
 import autoTable from "jspdf-autotable"
 import { printDocument } from "@/lib/printUtils"
@@ -20,6 +24,7 @@ interface Transaction {
   type: string
   amount: number
   supplier?: string
+  historico?: string
   status?: string
   costCenter?: string
 }
@@ -30,6 +35,8 @@ interface FinancialEcoPrintModalProps {
   transactions: Transaction[]
   activeBranchName?: string
   initialFilterType?: "all" | "entrada" | "saida"
+  fornecedores?: any[]
+  members?: any[]
 }
 
 export function FinancialEcoPrintModal({
@@ -37,11 +44,14 @@ export function FinancialEcoPrintModal({
   onClose,
   transactions,
   activeBranchName = "Todas as Unidades",
-  initialFilterType = "all"
+  initialFilterType = "all",
+  fornecedores = [],
+  members = []
 }: FinancialEcoPrintModalProps) {
   // Print settings
   const [filterType, setFilterType] = useState<"all" | "entrada" | "saida">(initialFilterType)
   const [reportFormat, setReportFormat] = useState<"analitico" | "sintetico">("analitico")
+  const [sortOrder, setSortOrder] = useState<"data-asc" | "data-desc" | "nome-asc" | "nome-desc" | "valor-desc" | "valor-asc">("data-asc")
   const [showSignatures, setShowSignatures] = useState(true)
 
   useEffect(() => {
@@ -50,38 +60,19 @@ export function FinancialEcoPrintModal({
     }
   }, [isOpen, initialFilterType])
 
-  // Church config e logo oficial cadastrado
-  const [churchConfig, setChurchConfig] = useState<any>(() => {
-    try {
-      const activeBranch = localStorage.getItem("activeBranch")
-      if (activeBranch && activeBranch !== "all" && activeBranch !== "sede") {
-        const branchSaved = localStorage.getItem(`churchConfig_${activeBranch}`)
-        if (branchSaved) return JSON.parse(branchSaved)
-      }
-      const globalSaved = localStorage.getItem("churchConfig")
-      if (globalSaved) return JSON.parse(globalSaved)
-    } catch {}
-    return {
-      nome: "Igreja Evangélica Pentecostal O Brasil para Cristo",
-      endereco: "Rua Bartolomeu Bueno, Nº 629 - Santa Casa",
-      cidade: "Valparaíso - SP",
-      cnpj: "51.105.484/0001-74",
-      pastorTitular: "Pr. Samuel de Oliveira",
-      tesoureiro1: "Carlos Roberto"
-    }
-  })
+  const { activeBranch, branches } = useBranch()
+
+  // Church config e logo oficial cadastrado via módulo Parâmetros
+  const [churchConfig, setChurchConfig] = useState<any>(() => getResolvedReportChurchConfig(activeBranch, branches))
 
   const [churchLogo, setChurchLogo] = useState<string | null>(null)
 
   useEffect(() => {
     const updateLogo = () => {
-      const logo = getRegisteredChurchLogo()
+      const resolved = getResolvedReportChurchConfig(activeBranch, branches)
+      const logo = resolved.logoDataUrl || getRegisteredChurchLogo(activeBranch)
       setChurchLogo(logo)
-
-      try {
-        const globalSaved = localStorage.getItem("churchConfig")
-        if (globalSaved) setChurchConfig(JSON.parse(globalSaved))
-      } catch {}
+      setChurchConfig(resolved)
     }
     updateLogo()
     window.addEventListener("churchConfigUpdated", updateLogo)
@@ -90,7 +81,7 @@ export function FinancialEcoPrintModal({
       window.removeEventListener("churchConfigUpdated", updateLogo)
       window.removeEventListener("storage", updateLogo)
     }
-  }, [isOpen])
+  }, [isOpen, activeBranch, branches])
   
   // Date range filters (default to current month)
   const now = new Date()
@@ -119,7 +110,31 @@ export function FinancialEcoPrintModal({
     }
   }
 
-  // Filtered transactions
+  const resolveSortDescription = (t: Transaction) => {
+    const isEntrada = t.type === "entrada" || t.type === "income"
+    if (isEntrada) return t.description || "-"
+    const rawDesc = (t.description || "").trim()
+    const rawHist = (t.historico || "").trim()
+    const rawSup = (t.supplier || "").trim()
+    const rawCat = (t.category || "").trim()
+    const normalizedDesc = rawDesc.toLowerCase()
+    const matchesSupplierField = Boolean(rawSup && normalizedDesc === rawSup.toLowerCase())
+    const matchesRegisteredSupplier = fornecedores.some(
+      (f: any) => f.name && f.name.trim().toLowerCase() === normalizedDesc
+    )
+    const matchesMemberName = members.some(
+      (m: any) => m.name && m.name.trim().toLowerCase() === normalizedDesc
+    )
+    if (!rawDesc || matchesSupplierField || matchesRegisteredSupplier || matchesMemberName) {
+      if (rawHist && rawHist.toLowerCase() !== normalizedDesc && rawHist.toLowerCase() !== rawSup.toLowerCase()) {
+        return rawHist
+      }
+      if (rawCat) return rawCat
+    }
+    return rawDesc || rawHist || rawCat || "-"
+  }
+
+  // Filtered and sorted transactions
   const filteredList = useMemo(() => {
     return transactions.filter(t => {
       // Type
@@ -132,8 +147,21 @@ export function FinancialEcoPrintModal({
         if (endDate && itemDate > endDate) return false
       }
       return true
-    }).sort((a, b) => (a.date || "").localeCompare(b.date || ""))
-  }, [transactions, filterType, startDate, endDate])
+    }).sort((a, b) => {
+      if (sortOrder === "data-desc") return (b.date || "").localeCompare(a.date || "")
+      if (sortOrder === "nome-asc") {
+        const cmp = resolveSortDescription(a).localeCompare(resolveSortDescription(b), "pt-BR", { sensitivity: "base" })
+        return cmp !== 0 ? cmp : (a.date || "").localeCompare(b.date || "")
+      }
+      if (sortOrder === "nome-desc") {
+        const cmp = resolveSortDescription(b).localeCompare(resolveSortDescription(a), "pt-BR", { sensitivity: "base" })
+        return cmp !== 0 ? cmp : (b.date || "").localeCompare(a.date || "")
+      }
+      if (sortOrder === "valor-desc") return (Number(b.amount) || 0) - (Number(a.amount) || 0)
+      if (sortOrder === "valor-asc") return (Number(a.amount) || 0) - (Number(b.amount) || 0)
+      return (a.date || "").localeCompare(b.date || "")
+    })
+  }, [transactions, filterType, startDate, endDate, sortOrder, fornecedores, members])
 
   // Totals calculations
   const totals = useMemo(() => {
@@ -165,8 +193,13 @@ export function FinancialEcoPrintModal({
       map[key].total += Number(t.amount) || 0
       map[key].count += 1
     })
-    return Object.values(map).sort((a, b) => b.total - a.total)
-  }, [filteredList])
+    return Object.values(map).sort((a, b) => {
+      if (sortOrder === "nome-asc") return a.category.localeCompare(b.category, "pt-BR", { sensitivity: "base" })
+      if (sortOrder === "nome-desc") return b.category.localeCompare(a.category, "pt-BR", { sensitivity: "base" })
+      if (sortOrder === "valor-asc") return a.total - b.total
+      return b.total - a.total
+    })
+  }, [filteredList, sortOrder])
 
   const monthLabel = useMemo(() => {
     const monthNames = [
@@ -188,6 +221,37 @@ export function FinancialEcoPrintModal({
     return "Geral"
   }, [startDate, endDate])
 
+  const getDisplayDescription = (t: Transaction) => {
+    const isEntrada = t.type === "entrada" || t.type === "income"
+    if (isEntrada) {
+      return t.description || "-"
+    }
+    const rawDesc = (t.description || "").trim()
+    const rawHist = (t.historico || "").trim()
+    const rawSup = (t.supplier || "").trim()
+    const rawCat = (t.category || "").trim()
+
+    const normalizedDesc = rawDesc.toLowerCase()
+    const matchesSupplierField = Boolean(rawSup && normalizedDesc === rawSup.toLowerCase())
+    const matchesRegisteredSupplier = fornecedores.some(
+      (f: any) => f.name && f.name.trim().toLowerCase() === normalizedDesc
+    )
+    const matchesMemberName = members.some(
+      (m: any) => m.name && m.name.trim().toLowerCase() === normalizedDesc
+    )
+
+    if (!rawDesc || matchesSupplierField || matchesRegisteredSupplier || matchesMemberName) {
+      if (rawHist && rawHist.toLowerCase() !== normalizedDesc && rawHist.toLowerCase() !== rawSup.toLowerCase()) {
+        return rawHist
+      }
+      if (rawCat) {
+        return rawCat
+      }
+    }
+
+    return rawDesc || rawHist || rawCat || "-"
+  }
+
   const handlePrint = () => {
     toast.info("Processando impressão do relatório financeiro...")
     try {
@@ -206,6 +270,7 @@ export function FinancialEcoPrintModal({
         title: `RELATÓRIO FINANCEIRO ${typeLabel} - ${activeBranchName.toUpperCase()}`,
         subtitle: `Mês de Apuração: ${monthLabel} | Formato: ${reportFormat === 'analitico' ? 'Analítico' : 'Sintético'} | Emissão: ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`,
         churchData: churchConfig,
+        activeBranchId: activeBranch,
         activeBranchName: activeBranchName,
         leftMargin: 14,
         rightMargin: 14,
@@ -215,25 +280,29 @@ export function FinancialEcoPrintModal({
       const tableStartY = headerRes.nextY;
 
       if (reportFormat === "analitico") {
-        // Colunas categoria e status removidas da tabela principal (Anexo 4)
+        // Colunas categoria e status removidas da tabela principal (Anexo 4); exibir apenas descrição da saída sem fornecedor
         const bodyRows = filteredList.map(t => {
           const isEntrada = t.type === 'entrada' || t.type === 'income'
           return [
             t.date ? new Date(t.date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : '-',
             t.documentNumber && t.documentNumber !== '-' ? t.documentNumber : 'S/N',
             isEntrada ? 'ENTRADA' : 'SAÍDA',
-            t.supplier ? `${t.description} (${t.supplier})` : (t.description || '-'),
+            getDisplayDescription(t),
             (isEntrada ? '+ ' : '- ') + (Number(t.amount) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })
           ]
         })
 
+        const descColumnTitle = filterType === 'saida' ? 'Descrição da Saída' : 'Descrição / Histórico'
+
         autoTable(doc, {
           startY: tableStartY,
-          head: [['Data', 'Nº Doc', 'Tipo', 'Descrição / Histórico / Fornecedor', 'Valor (R$)']],
+          margin: { top: 20, left: 14, right: 14, bottom: 22 },
+          rowPageBreak: 'avoid',
+          head: [['Data', 'Nº Doc', 'Tipo', descColumnTitle, 'Valor (R$)']],
           body: bodyRows,
           theme: 'grid',
           headStyles: { fillColor: [40, 40, 40], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8.5 },
-          styles: { fontSize: 8, cellPadding: 2.5 },
+          styles: { fontSize: 8, cellPadding: 2 },
           columnStyles: {
             0: { cellWidth: 26 },
             1: { cellWidth: 26 },
@@ -244,7 +313,11 @@ export function FinancialEcoPrintModal({
         })
 
         // Somatória por Tipo de Categoria ao final do relatório (Anexo 3)
-        const lastY = (doc as any).lastAutoTable?.finalY || 100
+        let lastY = (doc as any).lastAutoTable?.finalY || 100
+        if (lastY + 34 > 274) {
+          doc.addPage()
+          lastY = 14
+        }
         doc.setFontSize(9.5)
         doc.setFont("helvetica", "bold")
         doc.setTextColor(30, 41, 59)
@@ -252,6 +325,8 @@ export function FinancialEcoPrintModal({
 
         autoTable(doc, {
           startY: lastY + 9,
+          margin: { top: 20, left: 14, right: 14, bottom: 22 },
+          rowPageBreak: 'avoid',
           head: [['Categoria', 'Tipo', 'Qtd Lançamentos', 'Participação (%)', 'Subtotal (R$)']],
           body: categorySummary.map(cat => {
             const isEntrada = cat.type === 'entrada' || cat.type === 'income'
@@ -286,18 +361,26 @@ export function FinancialEcoPrintModal({
 
         autoTable(doc, {
           startY: tableStartY,
+          margin: { top: 20, left: 14, right: 14, bottom: 22 },
+          rowPageBreak: 'avoid',
           head: [['Tipo', 'Categoria', 'Qtd', 'Subtotal (R$)']],
           body: bodyRows,
           theme: 'grid',
           headStyles: { fillColor: [40, 40, 40], textColor: [255, 255, 255] },
-          styles: { fontSize: 8.5 },
+          styles: { fontSize: 8.5, cellPadding: 2 },
           columnStyles: { 3: { halign: 'right', fontStyle: 'bold' } }
         })
       }
 
-      const lastSummaryY = (doc as any).lastAutoTable?.finalY || 140
+      let lastSummaryY = (doc as any).lastAutoTable?.finalY || 140
+      if (lastSummaryY + 26 > 274) {
+        doc.addPage()
+        lastSummaryY = 14
+      }
       autoTable(doc, {
         startY: lastSummaryY + 5,
+        margin: { top: 20, left: 14, right: 14, bottom: 22 },
+        rowPageBreak: 'avoid',
         head: [['Total Entradas', 'Total Saídas', 'Saldo Operacional Líquido']],
         body: [[
           `+ R$ ${totals.entradas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
@@ -311,7 +394,21 @@ export function FinancialEcoPrintModal({
 
       if (showSignatures) {
         const finalPdfY = (doc as any).lastAutoTable?.finalY || 160;
-        drawFinancialReportSignatures(doc, churchConfig, finalPdfY + 12);
+        drawFinancialReportSignatures(doc, churchConfig, finalPdfY + 10, { branchId: activeBranch });
+      }
+
+      const pageCount = doc.getNumberOfPages();
+      const todayStr = new Date().toLocaleDateString('pt-BR');
+      for (let i = 1; i <= pageCount; i++) {
+        doc.setPage(i);
+        doc.setDrawColor(180, 180, 180);
+        doc.setLineWidth(0.3);
+        doc.line(14, 283, 196, 283);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8.5);
+        doc.setTextColor(70, 70, 70);
+        doc.text(`Emitido em ${todayStr}`, 14, 288);
+        doc.text(`Página ${i} de ${pageCount}`, 196, 288, { align: "right" });
       }
 
       doc.save(`relatorio-financeiro-${activeBranchName.toLowerCase().replace(/\s+/g, '-')}.pdf`)
@@ -415,6 +512,23 @@ export function FinancialEcoPrintModal({
             </Select>
           </div>
 
+          <div className="flex items-center gap-1.5">
+            <Label className="text-xs font-semibold">Ordem:</Label>
+            <Select value={sortOrder} onValueChange={(val: any) => setSortOrder(val)}>
+              <SelectTrigger className="h-8 text-xs w-[165px] bg-white dark:bg-slate-800">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="data-asc">Data (Mais antiga primeiro)</SelectItem>
+                <SelectItem value="data-desc">Data (Mais recente primeiro)</SelectItem>
+                <SelectItem value="nome-asc">Alfabética (A - Z)</SelectItem>
+                <SelectItem value="nome-desc">Alfabética (Z - A)</SelectItem>
+                <SelectItem value="valor-desc">Maior Valor (Decrescente)</SelectItem>
+                <SelectItem value="valor-asc">Menor Valor (Crescente)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
           <div className="flex items-center gap-2 ml-auto">
             <Button 
               variant="ghost" 
@@ -432,23 +546,23 @@ export function FinancialEcoPrintModal({
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-200 dark:bg-slate-900/50 flex justify-center">
           <div 
             id="financial-eco-print-area" 
-            className="w-full max-w-[210mm] min-h-[297mm] bg-white text-black p-[12mm_15mm] shadow-lg print:shadow-none print:p-0 print:m-0 print:w-full print:max-w-none text-xs leading-normal font-sans"
+            className="w-full max-w-[210mm] min-h-[297mm] print:min-h-0 bg-white text-black p-[12mm_15mm] shadow-lg print:shadow-none print:p-0 print:m-0 print:w-full print:max-w-none text-xs leading-normal font-sans"
             style={{ color: "#000", backgroundColor: "#fff" }}
           >
             {/* Header Oficial da Igreja Conforme Anexo 1 e Anexo 2 */}
             <div className="border-b-2 border-black pb-2 mb-3">
               <div className="flex items-center justify-between gap-4">
                 <img 
-                  src={churchLogo || getRegisteredChurchLogo()} 
+                  src={churchLogo || getRegisteredChurchLogo(activeBranch)} 
                   alt="Logo Oficial da Igreja" 
                   className="h-16 max-w-[45mm] object-contain shrink-0" 
                 />
                 <div className="flex-1 text-center min-w-0 px-2">
                   <h1 className="font-extrabold text-[13px] sm:text-[14px] tracking-tight uppercase leading-snug break-words max-w-[135mm] mx-auto">
-                    {churchConfig?.nome || "IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO"}
+                    {churchConfig?.nome || (isDemoSession() ? getDemoChurchName() : "IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO")}
                   </h1>
                   <p className="text-[9.5px] font-bold tracking-tight uppercase mt-0.5 break-words max-w-[135mm] mx-auto">
-                    {churchConfig?.endereco || "RUA BARTOLOMEU BUENO, Nº 629 - SANTA CASA - VALPARAISO - SP"} {churchConfig?.cnpj ? `| CNPJ: ${churchConfig.cnpj}` : ""}
+                    {churchConfig?.endereco || (isDemoSession() ? (churchConfig?.cidade || "MODO DEMONSTRAÇÃO") : "RUA BARTOLOMEU BUENO, Nº 629 - SANTA CASA - VALPARAISO - SP")} {churchConfig?.cnpj ? `| CNPJ: ${churchConfig.cnpj}` : ""}
                   </p>
                   <div className="mt-1.5 inline-block border border-black px-4 py-0.5 font-bold uppercase text-[10.5px] bg-gray-100 print:bg-transparent">
                     RELATÓRIO FINANCEIRO {filterType === "entrada" ? "DE ENTRADAS" : filterType === "saida" ? "DE SAÍDAS" : "CONSOLIDADO"} {reportFormat === "analitico" ? "(ANALÍTICO DETALHADO)" : "(SINTÉTICO)"}
@@ -518,7 +632,9 @@ export function FinancialEcoPrintModal({
                       <th className="border border-black p-1 text-center w-[20mm]">Data</th>
                       <th className="border border-black p-1 text-center w-[18mm]">Nº Doc</th>
                       <th className="border border-black p-1 text-center w-[14mm]">Tipo</th>
-                      <th className="border border-black p-1 text-left">Descrição / Histórico / Fornecedor</th>
+                      <th className="border border-black p-1 text-left">
+                        {filterType === "saida" ? "Descrição da Saída" : "Descrição / Histórico"}
+                      </th>
                       <th className="border border-black p-1 text-right w-[28mm]">Valor (R$)</th>
                     </tr>
                   </thead>
@@ -544,8 +660,7 @@ export function FinancialEcoPrintModal({
                               {isEntrada ? "ENT" : "SAI"}
                             </td>
                             <td className="border border-black p-1 truncate max-w-[85mm]">
-                              <span className="font-medium">{t.description || "Sem descrição"}</span>
-                              {t.supplier && <span className="text-gray-600 block text-[8px]">{t.supplier}</span>}
+                              <span className="font-medium">{getDisplayDescription(t)}</span>
                             </td>
                             <td className="border border-black p-1 text-right font-mono font-bold">
                               {isEntrada ? "+" : "-"} R$ {Number(t.amount || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}

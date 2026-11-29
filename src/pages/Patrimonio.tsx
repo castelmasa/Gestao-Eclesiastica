@@ -10,14 +10,16 @@ import {
   serverTimestamp,
   query,
   orderBy
-} from "firebase/firestore";
+} from "@/lib/sandboxFirestore";
 import { db } from "@/lib/firebase";
 import { printDocument } from "@/lib/printUtils";
 import { PrintDebugger } from "@/components/PrintDebugger";
 import { getRegisteredChurchLogo, drawChurchLogoInPdf, drawSafeChurchReportHeader } from "@/lib/churchLogoHelper";
+import { getChurchLeadershipConfig, getResolvedReportChurchConfig } from "@/lib/churchConfigHelper";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { MetricCard } from "@/components/common/MetricCard";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -253,6 +255,7 @@ export function Patrimonio() {
   // Modals & form states
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [reportSortOrder, setReportSortOrder] = useState<"etiqueta-asc" | "nome-asc" | "nome-desc" | "valor-desc" | "valor-asc" | "local-asc" | "status-asc">("etiqueta-asc");
   const [isLabelModalOpen, setIsLabelModalOpen] = useState(false);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
@@ -323,19 +326,22 @@ export function Patrimonio() {
   const printRef = useRef<HTMLDivElement>(null);
 
   // Church config for headers & reports
-  const [churchData, setChurchData] = useState<any>(() => {
-    const saved = localStorage.getItem("churchConfig");
-    if (saved) {
-      try { return JSON.parse(saved); } catch (e) {}
-    }
-    return {
-      nome: "Igreja Local",
-      endereco: "Rua Principal, 123",
-      cidade: "São Paulo/SP",
-      cnpj: "00.000.000/0001-00",
-      phone: "(11) 98765-4321"
+  const loadPatrimonioChurchConfig = () => {
+    return getResolvedReportChurchConfig(activeBranch, branches);
+  };
+
+  const [churchData, setChurchData] = useState<any>(() => loadPatrimonioChurchConfig());
+
+  useEffect(() => {
+    const syncConfig = () => setChurchData(loadPatrimonioChurchConfig());
+    syncConfig();
+    window.addEventListener("churchConfigUpdated", syncConfig);
+    window.addEventListener("storage", syncConfig);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", syncConfig);
+      window.removeEventListener("storage", syncConfig);
     };
-  });
+  }, [activeBranch, branches]);
 
   const activeBranchObj = useMemo(() => {
     return branches.find((b: any) => b.id === activeBranch);
@@ -777,7 +783,8 @@ export function Patrimonio() {
       churchData: {
         nome: displayChurchName,
         endereco: displayChurchAddress,
-        cnpj: displayCnpj
+        cnpj: displayCnpj,
+        logoDataUrl: churchData?.logoDataUrl || getRegisteredChurchLogo(activeBranch)
       },
       activeBranchId: activeBranch,
       activeBranchName: activeBranchName,
@@ -786,12 +793,22 @@ export function Patrimonio() {
       topY: 10
     });
 
-    let dataToPrint = branchAssets;
+    let dataToPrint = [...branchAssets];
     if (type === "Bens em Manutenção") {
       dataToPrint = branchAssets.filter(a => a.status === "Manutenção");
     } else if (type === "Bens Emprestados") {
       dataToPrint = branchAssets.filter(a => a.status === "Emprestado");
     }
+
+    dataToPrint.sort((a, b) => {
+      if (reportSortOrder === "nome-asc") return (a.name || "").localeCompare(b.name || "", "pt-BR", { sensitivity: "base" });
+      if (reportSortOrder === "nome-desc") return (b.name || "").localeCompare(a.name || "", "pt-BR", { sensitivity: "base" });
+      if (reportSortOrder === "valor-desc") return (b.value || 0) - (a.value || 0);
+      if (reportSortOrder === "valor-asc") return (a.value || 0) - (b.value || 0);
+      if (reportSortOrder === "local-asc") return (a.location || "").localeCompare(b.location || "", "pt-BR", { sensitivity: "base" });
+      if (reportSortOrder === "status-asc") return (a.status || "").localeCompare(b.status || "", "pt-BR", { sensitivity: "base" });
+      return (a.tag || "").localeCompare(b.tag || "", "pt-BR", { sensitivity: "base" });
+    });
 
     let headRow: string[][] = [];
     let tableData: any[][] = [];
@@ -862,6 +879,8 @@ export function Patrimonio() {
 
     autoTable(doc, {
       startY: headerRes.nextY,
+      margin: { top: 20, left: 14, right: 14, bottom: 24 },
+      rowPageBreak: 'avoid',
       head: headRow,
       body: tableData,
       theme: 'grid',
@@ -873,22 +892,70 @@ export function Patrimonio() {
       },
       styles: {
         fontSize: 8,
-        cellPadding: 2.5
+        cellPadding: 2.2
       },
       alternateRowStyles: {
         fillColor: [248, 250, 252]
       }
     });
 
-    // Signatures
+    // Signatures (sempre exibir usando os parâmetros do sistema, quebrando página se necessário)
+    const leadership = getChurchLeadershipConfig(activeBranch, branches);
+    const freshConfig = getResolvedReportChurchConfig(activeBranch, branches);
     const pageWidth = doc.internal.pageSize.getWidth();
-    const finalY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 25 : 200;
-    if (finalY < 260) {
-      doc.line(20, finalY, 80, finalY);
-      doc.text("Responsável pelo Patrimônio", 50, finalY + 5, { align: "center" });
+    let finalY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 24 : 200;
+    if (finalY + 18 > 276) {
+      doc.addPage();
+      finalY = 34;
+    }
+    const drawSig = (url: string | undefined, centerX: number, lineY: number) => {
+      if (!url || typeof url !== "string" || !url.startsWith("data:image")) return;
+      try {
+        const fmt = url.includes("jpeg") || url.includes("jpg") ? "JPEG" : "PNG";
+        doc.addImage(url, fmt, centerX - 18, lineY - 12, 36, 11, undefined, "FAST");
+      } catch {
+        // ignore
+      }
+    };
+    const diretorNome = freshConfig?.diretorPatrimonio?.trim() || "Responsável pelo Patrimônio";
+    const pastorNome = leadership.pastor.name?.trim() || freshConfig?.pastorTitular?.trim() || "Pastor Presidente / Titular";
+    drawSig(freshConfig?.diretorPatrimonioSignatureUrl, 50, finalY);
+    drawSig(leadership.pastor.signatureUrl, pageWidth - 50, finalY);
 
-      doc.line(pageWidth - 80, finalY, pageWidth - 20, finalY);
-      doc.text("Pastor / Presidente da Igreja", pageWidth - 50, finalY + 5, { align: "center" });
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.3);
+    doc.line(20, finalY, 80, finalY);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(diretorNome.toUpperCase(), 50, finalY + 4.5, { align: "center", maxWidth: 60 });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text("Responsável pelo Patrimônio", 50, finalY + 8.5, { align: "center" });
+
+    doc.line(pageWidth - 80, finalY, pageWidth - 20, finalY);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(pastorNome.toUpperCase(), pageWidth - 50, finalY + 4.5, { align: "center", maxWidth: 60 });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text("Pastor Presidente / Titular", pageWidth - 50, finalY + 8.5, { align: "center" });
+
+    const pageCount = doc.getNumberOfPages();
+    const todayStr = new Date().toLocaleDateString('pt-BR');
+    for (let i = 1; i <= pageCount; i++) {
+      doc.setPage(i);
+      doc.setDrawColor(180, 180, 180);
+      doc.setLineWidth(0.3);
+      doc.line(14, 283, 196, 283);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(8.5);
+      doc.setTextColor(70, 70, 70);
+      doc.text(`Emitido em ${todayStr}`, 14, 288);
+      doc.text(`Página ${i} de ${pageCount}`, 196, 288, { align: "right" });
     }
 
     doc.save(`relatorio_patrimonio_${type.toLowerCase().replace(/ /g, '_')}.pdf`);
@@ -901,16 +968,24 @@ export function Patrimonio() {
     const doc = new jsPDF();
     const pageWidth = doc.internal.pageSize.getWidth();
 
-    // Header
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(14);
-    doc.text(displayChurchName, pageWidth / 2, 20, { align: "center" });
-    doc.setFontSize(10);
-    doc.setFont("helvetica", "normal");
-    doc.text("TERMO DE RESPONSABILIDADE E CAUTELA DE EQUIPAMENTO", pageWidth / 2, 26, { align: "center" });
-    doc.line(14, 30, pageWidth - 14, 30);
+    const headerRes = drawSafeChurchReportHeader(doc, {
+      title: "TERMO DE RESPONSABILIDADE E CAUTELA DE EQUIPAMENTO",
+      subtitle: `Unidade: ${activeBranchName} | Data: ${new Date().toLocaleDateString('pt-BR')}`,
+      churchData: {
+        nome: displayChurchName,
+        endereco: displayChurchAddress,
+        cnpj: displayCnpj,
+        logoDataUrl: churchData?.logoDataUrl || getRegisteredChurchLogo(activeBranch)
+      },
+      activeBranchId: activeBranch,
+      activeBranchName,
+      leftMargin: 14,
+      rightMargin: 14,
+      topY: 10
+    });
 
     doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
     const textBody = `Pelo presente instrumento particular de cautela e comodato temporário, a igreja cede para uso estritamente eclesiástico e institucional o bem patrimonial abaixo descrito:
 
 • Código / Etiqueta: ${asset.tag} (ID: ${asset.id})
@@ -929,10 +1004,16 @@ O comodatário declara ter recebido o equipamento em perfeitas condições de us
 3. Comunicar imediatamente qualquer avaria, defeito ou sinistro;
 4. Restituir o bem na data aprazada nas mesmas condições em que o recebeu.`;
 
+    const bodyStartY = headerRes.nextY + 2;
     const splitText = doc.splitTextToSize(textBody, pageWidth - 28);
-    doc.text(splitText, 14, 40);
+    doc.text(splitText, 14, bodyStartY);
 
-    const signY = 220;
+    const textBottomY = bodyStartY + (splitText.length * 4.8);
+    let signY = Math.max(220, textBottomY + 22);
+    if (signY + 12 > 280) {
+      doc.addPage();
+      signY = 36;
+    }
     doc.line(20, signY, 85, signY);
     doc.text("Responsável pelo Patrimônio", 52, signY + 5, { align: "center" });
 
@@ -951,113 +1032,120 @@ O comodatário declara ter recebido o equipamento em perfeitas condições de us
       className="space-y-6"
     >
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-3xl font-bold tracking-tight text-foreground">Patrimônio</h2>
-            <Badge variant="outline" className="text-xs px-2.5 py-0.5 border-primary/30 bg-primary/5 text-primary flex items-center gap-1.5 font-medium">
-              <Building2 className="w-3.5 h-3.5" />
-              {activeBranchName}
-            </Badge>
-          </div>
-          <p className="text-muted-foreground mt-1">
-            Controle integrado de bens tangíveis, tombamento, etiquetas com QR Code e inventário patrimonial.
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-border/70">
+        <div className="min-w-0 space-y-1">
+          <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground font-['Outfit',sans-serif]">
+            Patrimônio
+          </h2>
+          <p className="text-xs sm:text-sm text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="font-medium text-foreground/90">{activeBranchName}</span>
+            <span aria-hidden="true">·</span>
+            <span>Controle de bens tangíveis, tombamento, etiquetas QR Code e inventário</span>
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button 
-            variant="outline" 
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            variant="outline"
             onClick={() => setIsReportModalOpen(true)}
-            className="shadow-xs"
+            className="h-9 sm:h-10 px-3.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap shrink-0"
           >
-            <FileText className="mr-2 h-4 w-4 text-primary" /> Relatórios
+            <FileText className="mr-1.5 h-4 w-4 text-primary" /> Relatórios
           </Button>
 
-          <Button 
-            variant="outline" 
+          <Button
+            variant="outline"
             onClick={() => setIsScannerOpen(true)}
-            className="shadow-xs"
+            className="h-9 sm:h-10 px-3.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap shrink-0"
           >
-            <QrCode className="mr-2 h-4 w-4" /> Ler QR Code
+            <QrCode className="mr-1.5 h-4 w-4" /> Ler QR Code
           </Button>
 
-          <Button 
+          <Button
             onClick={handleOpenAddModal}
-            className="shadow-xs bg-primary hover:bg-primary/90 text-primary-foreground"
+            className="h-9 sm:h-10 px-4 rounded-xl shadow-xs bg-primary hover:bg-primary/90 text-primary-foreground text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0"
           >
-            <Plus className="mr-2 h-4 w-4" /> Novo Bem
+            <Plus className="mr-1.5 h-4 w-4" /> Novo Bem
           </Button>
         </div>
       </div>
 
-      {/* Metric Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="shadow-xs border-border/80">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-              Valor Total do Patrimônio
-            </CardTitle>
-            <DollarSign className="h-4 w-4 text-emerald-600" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-foreground">
-              R$ {totalValue.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              {branchAssets.length} bens cadastrados na filial ativa
-            </p>
-          </CardContent>
-        </Card>
+      {/* Cards Interativos de Patrimônio */}
+      {(() => {
+        const totalCount = branchAssets.length;
+        const inUsePct = totalCount > 0 ? Math.round((inUseCount / totalCount) * 100) : 0;
+        const scrollToInventario = () => {
+          document.getElementById("patrimonio-inventario-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        };
 
-        <Card className="shadow-xs border-border/80">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-              Bens em Atividade
-            </CardTitle>
-            <CheckCircle className="h-4 w-4 text-primary" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-foreground">{inUseCount}</div>
-            <p className="text-xs text-muted-foreground mt-1">
-              Operando regularmente no templo
-            </p>
-          </CardContent>
-        </Card>
+        return (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <MetricCard
+              title="Valor do Patrimônio"
+              value={`R$ ${totalValue.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`}
+              subtitle={`${totalCount.toLocaleString("pt-BR")} bens cadastrados na unidade`}
+              icon={DollarSign}
+              tone="emerald"
+              active={selectedStatusFilter === "all"}
+              footerLeft="Inventário consolidado"
+              actionLabel={selectedStatusFilter === "all" ? "Inventário" : "Mostrar todos"}
+              onClick={() => {
+                setSelectedStatusFilter("all");
+                scrollToInventario();
+              }}
+            />
 
-        <Card className="shadow-xs border-border/80">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-              Em Manutenção
-            </CardTitle>
-            <Wrench className="h-4 w-4 text-amber-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-amber-600 dark:text-amber-400">{maintenanceCount}</div>
-            <p className="text-xs text-muted-foreground mt-1">
-              Requerem conserto ou assistência técnica
-            </p>
-          </CardContent>
-        </Card>
+            <MetricCard
+              title="Bens em Atividade"
+              value={inUseCount.toLocaleString("pt-BR")}
+              subtitle="Operando regularmente no templo"
+              icon={CheckCircle}
+              tone="blue"
+              progress={inUsePct}
+              active={selectedStatusFilter === "Em uso"}
+              footerLeft={`${inUsePct}% do acervo ativo`}
+              actionLabel={selectedStatusFilter === "Em uso" ? "Limpar filtro" : "Filtrar ativos"}
+              onClick={() => {
+                setSelectedStatusFilter(prev => (prev === "Em uso" ? "all" : "Em uso"));
+                scrollToInventario();
+              }}
+            />
 
-        <Card className="shadow-xs border-border/80">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-              Empréstimos / Cautela
-            </CardTitle>
-            <Activity className="h-4 w-4 text-blue-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-blue-600 dark:text-blue-400">{borrowedCount}</div>
-            <p className="text-xs text-muted-foreground mt-1">
-              Cedidos temporariamente a departamentos
-            </p>
-          </CardContent>
-        </Card>
-      </div>
+            <MetricCard
+              title="Em Manutenção"
+              value={maintenanceCount.toLocaleString("pt-BR")}
+              subtitle="Requerem conserto ou revisão"
+              icon={Wrench}
+              tone="amber"
+              active={selectedStatusFilter === "Manutenção"}
+              footerLeft={maintenanceCount > 0 ? "Atenção técnica pendente" : "Nenhum item em oficina"}
+              actionLabel={selectedStatusFilter === "Manutenção" ? "Limpar filtro" : "Ver itens"}
+              onClick={() => {
+                setSelectedStatusFilter(prev => (prev === "Manutenção" ? "all" : "Manutenção"));
+                scrollToInventario();
+              }}
+            />
+
+            <MetricCard
+              title="Empréstimos / Cautela"
+              value={borrowedCount.toLocaleString("pt-BR")}
+              subtitle="Cedidos a departamentos"
+              icon={Activity}
+              tone="violet"
+              active={selectedStatusFilter === "Emprestado"}
+              footerLeft="Controle de termos de cautela"
+              actionLabel={selectedStatusFilter === "Emprestado" ? "Limpar filtro" : "Ver cautelas"}
+              onClick={() => {
+                setSelectedStatusFilter(prev => (prev === "Emprestado" ? "all" : "Emprestado"));
+                scrollToInventario();
+              }}
+            />
+          </div>
+        );
+      })()}
 
       {/* Main Tabs */}
-      <Tabs defaultValue="inventario" className="w-full">
+      <Tabs id="patrimonio-inventario-tabs" defaultValue="inventario" className="w-full scroll-mt-4">
         <div className="flex justify-between items-center mb-4">
           <TabsList className="bg-muted/70">
             <TabsTrigger value="inventario" className="gap-2">
@@ -1758,9 +1846,27 @@ O comodatário declara ter recebido o equipamento em perfeitas condições de us
           <DialogHeader>
             <DialogTitle>Relatórios Oficiais de Patrimônio</DialogTitle>
             <DialogDescription>
-              Selecione o modelo de relatório documental em PDF para emissão.
+              Selecione a ordem de impressão e o modelo de relatório documental em PDF.
             </DialogDescription>
           </DialogHeader>
+
+          <div className="grid gap-1.5 pt-1">
+            <Label className="text-xs font-semibold">Ordem de Impressão</Label>
+            <Select value={reportSortOrder} onValueChange={(v: any) => setReportSortOrder(v)}>
+              <SelectTrigger className="h-9 text-xs bg-background">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="etiqueta-asc">Etiqueta / Tombamento (Crescente)</SelectItem>
+                <SelectItem value="nome-asc">Descrição do Bem (A - Z)</SelectItem>
+                <SelectItem value="nome-desc">Descrição do Bem (Z - A)</SelectItem>
+                <SelectItem value="valor-desc">Maior Valor (R$)</SelectItem>
+                <SelectItem value="valor-asc">Menor Valor (R$)</SelectItem>
+                <SelectItem value="local-asc">Localização (A - Z)</SelectItem>
+                <SelectItem value="status-asc">Status / Conservação (A - Z)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
 
           <div className="grid gap-3 py-3">
             <Button 

@@ -42,9 +42,11 @@ import {
   deleteDoc,
   doc,
   serverTimestamp
-} from "firebase/firestore";
+} from "@/lib/sandboxFirestore";
 import { printDocument, downloadElementAsPdf, downloadElementAsImage } from "@/lib/printUtils";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
+import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
+import { useBranch } from "@/contexts/BranchContext";
 
 export interface MusicoEscalaItem {
   id: string;
@@ -94,6 +96,21 @@ export function EscalaMusicosModal({
   activeBranchName = "2ª Congregação",
   activeBranchId = "sede"
 }: EscalaMusicosModalProps) {
+  const { branches } = useBranch();
+  const [configVersion, setConfigVersion] = useState(0);
+  useEffect(() => {
+    const bump = () => setConfigVersion(v => v + 1);
+    window.addEventListener("churchConfigUpdated", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
+  const leadership = useMemo(
+    () => getChurchLeadershipConfig(activeBranchId, branches),
+    [activeBranchId, branches, configVersion, isOpen]
+  );
   const [activeTab, setActiveTab] = useState<'editor' | 'preview'>('editor');
   const [escalas, setEscalas] = useState<MusicoEscalaItem[]>([]);
   const [isSaving, setIsSaving] = useState(false);
@@ -312,20 +329,23 @@ export function EscalaMusicosModal({
     const toastId = toast.loading("Removendo escala de louvor...");
 
     try {
-      await deleteDoc(doc(db, "escalas_musicos", itemToDelete));
       setEscalas(prev => {
         const filtered = prev.filter(item => item.id !== itemToDelete);
         localStorage.setItem("escala_musicos_local", JSON.stringify(filtered));
         return filtered;
       });
+
+      if (itemToDelete && !itemToDelete.startsWith("mus_") && itemToDelete.length > 8) {
+        try {
+          await deleteDoc(doc(db, "escalas_musicos", itemToDelete));
+        } catch (e) {
+          console.warn("Firestore delete background warning:", e);
+        }
+      }
+
       toast.success("Escala de louvor removida com sucesso!", { id: toastId });
     } catch (err) {
       console.error(err);
-      setEscalas(prev => {
-        const filtered = prev.filter(item => item.id !== itemToDelete);
-        localStorage.setItem("escala_musicos_local", JSON.stringify(filtered));
-        return filtered;
-      });
       toast.success("Escala removida.", { id: toastId });
     } finally {
       setIsDeleting(false);
@@ -349,8 +369,23 @@ export function EscalaMusicosModal({
     return `${day}/${month}/${year} (${weekdays[d.getDay()]})`;
   };
 
+  const ensurePreviewMounted = async (): Promise<boolean> => {
+    if (document.getElementById("escala-musicos-print")) return true;
+    setActiveTab("preview");
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      if (document.getElementById("escala-musicos-print")) return true;
+    }
+    return Boolean(document.getElementById("escala-musicos-print"));
+  };
+
   // Impressão A4
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    const ready = await ensurePreviewMounted();
+    if (!ready) {
+      toast.error("Não foi possível carregar a folha de impressão.");
+      return;
+    }
     printDocument({
       elementId: "escala-musicos-print",
       title: `Escala_Musicos_Louvor_${activeBranchName.replace(/\s+/g, '_')}`
@@ -360,6 +395,11 @@ export function EscalaMusicosModal({
   // Download PDF
   const handleDownloadPdf = async () => {
     const toastId = toast.loading("Gerando PDF da Escala de Músicos...");
+    const ready = await ensurePreviewMounted();
+    if (!ready) {
+      toast.error("Folha de impressão não disponível.", { id: toastId });
+      return;
+    }
     const success = await downloadElementAsPdf(
       "escala-musicos-print",
       `Escala_Musicos_Louvor_${activeBranchName.replace(/\s+/g, '_')}.pdf`
@@ -374,6 +414,11 @@ export function EscalaMusicosModal({
   // Download Imagem (PNG)
   const handleDownloadImage = async () => {
     const toastId = toast.loading("Gerando imagem PNG da escala...");
+    const ready = await ensurePreviewMounted();
+    if (!ready) {
+      toast.error("Folha de visualização não disponível.", { id: toastId });
+      return;
+    }
     const success = await downloadElementAsImage(
       "escala-musicos-print",
       `Escala_Musicos_Louvor_${activeBranchName.replace(/\s+/g, '_')}.png`
@@ -834,13 +879,18 @@ export function EscalaMusicosModal({
                           {liderLouvor}
                         </p>
                       </div>
-                      <div className="w-64 border-t border-slate-900 pt-1">
-                        <p className="text-[10px] font-black uppercase text-slate-900">
-                          PASTOR TITULAR
-                        </p>
-                        <p className="text-xs font-bold text-slate-950">
-                          {churchData?.pastorTitular || "Pastor Titular"}
-                        </p>
+                      <div className="w-64 pt-1 flex flex-col items-center">
+                        {leadership.pastor.signatureUrl && (
+                          <img src={leadership.pastor.signatureUrl} alt="Assinatura Pastor" className="h-9 object-contain mb-0.5 mix-blend-multiply" />
+                        )}
+                        <div className="w-full border-t border-slate-900 pt-1">
+                          <p className="text-[10px] font-black uppercase text-slate-900">
+                            PASTOR TITULAR
+                          </p>
+                          <p className="text-xs font-bold text-slate-950">
+                            {leadership.pastor.name || churchData?.pastorTitular || "Pastor Titular"}
+                          </p>
+                        </div>
                       </div>
                     </div>
 

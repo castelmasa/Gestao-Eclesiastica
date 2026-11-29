@@ -65,7 +65,7 @@ export function MemberWhatsAppMessageModal({
 
   // Obter Dados Oficiais da Igreja e Pastor do arquivo de Parâmetros
   const leadership = getChurchLeadershipConfig(activeBranch);
-  const pastorName = leadership.pastor.name || "Pr. Carlito Carvalho Rodrigues";
+  const pastorName = leadership.pastor.name || "Pastor Titular";
   const resolvedChurchName = (churchName && !churchName.includes("Manancial") && churchName !== "Igreja Local")
     ? churchName
     : (leadership.church.name || activeBranchName || "Igreja Evangélica Pentecostal O Brasil para Cristo");

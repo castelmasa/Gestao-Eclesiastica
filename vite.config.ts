@@ -48,7 +48,7 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 100000000,
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       })
@@ -60,10 +60,12 @@ export default defineConfig(() => {
       dedupe: ['react', 'react-dom']
     },
     optimizeDeps: {
+      entries: ['index.html'],
       include: ['react', 'react-dom']
     },
     server: {
-      hmr: false,
+      hmr: false as const,
+      ws: false as const,
     },
   };
 });

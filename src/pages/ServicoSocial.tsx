@@ -24,10 +24,13 @@ import {
   History,
   PackagePlus,
   RefreshCw,
-  Sparkles
+  Sparkles,
+  ChevronDown
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { MetricCard } from "@/components/common/MetricCard";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -57,6 +60,7 @@ import {
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
 import { useBranch } from "@/contexts/BranchContext";
+import { matchesBranch } from "@/lib/branchUtils";
 import { db } from "@/lib/firebase";
 import {
   collection,
@@ -68,7 +72,7 @@ import {
   serverTimestamp,
   query,
   orderBy
-} from "firebase/firestore";
+} from "@/lib/sandboxFirestore";
 import {
   SocialBeneficiary,
   SocialAttendance,
@@ -81,6 +85,8 @@ import { AtendimentoModal } from "@/components/social/AtendimentoModal";
 import { FichaControleBeneficiarioModal } from "@/components/social/FichaControleBeneficiarioModal";
 import { DoacaoEstoqueModal } from "@/components/social/DoacaoEstoqueModal";
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
+import { drawChurchLogoInPdf } from "@/lib/churchLogoHelper";
+import { MonthYearPicker } from "@/components/common/MonthYearPicker";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { exportToCSV, exportToXLSX } from "@/lib/exportUtils";
@@ -105,6 +111,7 @@ export function ServicoSocial() {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
   });
+  const [reportSortOrder, setReportSortOrder] = useState<"data-desc" | "data-asc" | "nome-asc" | "nome-desc" | "auxilio-asc" | "qtd-desc">("data-desc");
 
   // Modais
   const [isBeneficiarioModalOpen, setIsBeneficiarioModalOpen] = useState(false);
@@ -195,10 +202,10 @@ export function ServicoSocial() {
   const filteredBeneficiaries = useMemo(() => {
     return beneficiaries.filter((b) => {
       // Filtro de congregação
-      if (activeBranch !== "all" && b.branchId && b.branchId !== activeBranch) {
+      if (!matchesBranch(b, activeBranch, branches)) {
         return false;
       }
-      if (filterBranch !== "all" && b.branchId && b.branchId !== filterBranch) {
+      if (filterBranch !== "all" && !matchesBranch(b, filterBranch, branches)) {
         return false;
       }
       // Filtro de status
@@ -215,20 +222,39 @@ export function ServicoSocial() {
       }
       return true;
     }).sort((a, b) => (a.nome || "").localeCompare(b.nome || ""));
-  }, [beneficiaries, activeBranch, filterBranch, filterStatus, searchBeneficiary]);
+  }, [beneficiaries, activeBranch, branches, filterBranch, filterStatus, searchBeneficiary]);
 
-  // Atendimentos filtrados
+  // Atendimentos filtrados e ordenados conforme ordem escolhida
   const filteredAttendances = useMemo(() => {
     return attendances.filter((a) => {
-      if (activeBranch !== "all" && a.branchId && a.branchId !== activeBranch) {
+      if (!matchesBranch(a, activeBranch, branches)) {
         return false;
       }
       if (monthFilter && a.dataEntrega && !a.dataEntrega.startsWith(monthFilter)) {
         return false;
       }
       return true;
-    }).sort((a, b) => new Date(b.dataEntrega).getTime() - new Date(a.dataEntrega).getTime());
-  }, [attendances, activeBranch, monthFilter]);
+    }).sort((a, b) => {
+      if (reportSortOrder === "data-asc") {
+        return (a.dataEntrega || "").localeCompare(b.dataEntrega || "");
+      }
+      if (reportSortOrder === "nome-asc") {
+        return (a.beneficiaryName || "").localeCompare(b.beneficiaryName || "", "pt-BR", { sensitivity: "base" });
+      }
+      if (reportSortOrder === "nome-desc") {
+        return (b.beneficiaryName || "").localeCompare(a.beneficiaryName || "", "pt-BR", { sensitivity: "base" });
+      }
+      if (reportSortOrder === "auxilio-asc") {
+        const labelA = TIPO_AUXILIO_LABELS[a.tipoAuxilio] || a.tipoAuxilio || "";
+        const labelB = TIPO_AUXILIO_LABELS[b.tipoAuxilio] || b.tipoAuxilio || "";
+        return labelA.localeCompare(labelB, "pt-BR", { sensitivity: "base" });
+      }
+      if (reportSortOrder === "qtd-desc") {
+        return (b.quantidade || 0) - (a.quantidade || 0);
+      }
+      return (b.dataEntrega || "").localeCompare(a.dataEntrega || "");
+    });
+  }, [attendances, activeBranch, branches, monthFilter, reportSortOrder]);
 
   // Estoque atual de cestas
   const estoqueStats = useMemo(() => {
@@ -236,14 +262,14 @@ export function ServicoSocial() {
     let saidas = 0;
 
     inventoryMovements.forEach((m) => {
-      if (activeBranch !== "all" && m.branchId && m.branchId !== activeBranch) return;
+      if (!matchesBranch(m, activeBranch, branches)) return;
       if (m.tipo === "entrada") entradas += m.quantidade;
       else if (m.tipo === "saida") saidas += m.quantidade;
     });
 
     // Saídas de atendimentos que abateram estoque
     const atendimentosComCesta = attendances.filter(a => {
-      if (activeBranch !== "all" && a.branchId && a.branchId !== activeBranch) return false;
+      if (!matchesBranch(a, activeBranch, branches)) return false;
       return a.tipoAuxilio.includes("cesta");
     }).reduce((acc, a) => acc + (a.quantidade || 1), 0);
 
@@ -253,7 +279,7 @@ export function ServicoSocial() {
       saidas: atendimentosComCesta,
       saldo,
     };
-  }, [inventoryMovements, attendances, activeBranch]);
+  }, [inventoryMovements, attendances, activeBranch, branches]);
 
   // Estatísticas do Mês Vigente
   const currentMonthYM = useMemo(() => {
@@ -264,11 +290,11 @@ export function ServicoSocial() {
   const totalCestasEntreguesMes = useMemo(() => {
     return attendances
       .filter(a => {
-        if (activeBranch !== "all" && a.branchId && a.branchId !== activeBranch) return false;
+        if (!matchesBranch(a, activeBranch, branches)) return false;
         return a.dataEntrega?.startsWith(currentMonthYM) && a.tipoAuxilio.includes("cesta");
       })
       .reduce((acc, a) => acc + (a.quantidade || 1), 0);
-  }, [attendances, currentMonthYM, activeBranch]);
+  }, [attendances, currentMonthYM, activeBranch, branches]);
 
   // Salvar Beneficiário (Criação / Atualização)
   const handleSaveBeneficiary = async (data: Partial<SocialBeneficiary>) => {
@@ -356,20 +382,23 @@ export function ServicoSocial() {
       ];
       const mesExtenso = `${mesesNomes[(mes || 1) - 1]} de ${ano}`;
 
-      // Cabeçalho Oficial
+      // Cabeçalho Oficial com Logo dos Parâmetros
       doc.setFillColor(30, 41, 59);
       doc.rect(14, 12, 182, 22, "F");
+
+      const addedLogo = drawChurchLogoInPdf(doc, leadership.church.logoUrl, 17, 14, 18, 18, activeBranch);
+      const headerCenterX = addedLogo ? 114 : 105;
 
       doc.setFont("helvetica", "bold");
       doc.setFontSize(12);
       doc.setTextColor(255, 255, 255);
-      doc.text(leadership.church.name.toUpperCase(), 105, 20, { align: "center" });
+      doc.text(leadership.church.name.toUpperCase(), headerCenterX, 20, { align: "center", maxWidth: addedLogo ? 154 : 176 });
 
       doc.setFont("helvetica", "normal");
       doc.setFontSize(8);
       doc.setTextColor(226, 232, 240);
-      doc.text(`RELATÓRIO MENSAL DE AÇÃO SOCIAL & DIACONIA | ${activeBranchName.toUpperCase()}`, 105, 26, { align: "center" });
-      doc.text(`Mês de Competência: ${mesExtenso} | CNPJ: ${leadership.church.cnpj}`, 105, 30, { align: "center" });
+      doc.text(`RELATÓRIO MENSAL DE AÇÃO SOCIAL & DIACONIA | ${activeBranchName.toUpperCase()}`, headerCenterX, 26, { align: "center", maxWidth: addedLogo ? 154 : 176 });
+      doc.text(`Mês de Competência: ${mesExtenso} | CNPJ: ${leadership.church.cnpj}`, headerCenterX, 30, { align: "center", maxWidth: addedLogo ? 154 : 176 });
 
       // Resumo Estatístico do Mês
       const totalAtendimentos = filteredAttendances.length;
@@ -379,6 +408,8 @@ export function ServicoSocial() {
 
       autoTable(doc, {
         startY: 38,
+        margin: { top: 20, left: 14, right: 14, bottom: 24 },
+        rowPageBreak: 'avoid',
         head: [["INDICADOR SOCIAL", "QUANTIDADE NO MÊS"]],
         body: [
           ["Famílias / Beneficiários Cadastrados no Sistema:", `${filteredBeneficiaries.length} famílias`],
@@ -396,7 +427,11 @@ export function ServicoSocial() {
       });
 
       // Tabela de Entregas Realizadas no Mês
-      const afterResumoY = (doc as any).lastAutoTable?.finalY || 80;
+      let afterResumoY = (doc as any).lastAutoTable?.finalY || 80;
+      if (afterResumoY + 34 > 274) {
+        doc.addPage();
+        afterResumoY = 14;
+      }
       doc.setFont("helvetica", "bold");
       doc.setFontSize(9.5);
       doc.setTextColor(15, 23, 42);
@@ -417,6 +452,8 @@ export function ServicoSocial() {
 
       autoTable(doc, {
         startY: afterResumoY + 9,
+        margin: { top: 20, left: 14, right: 14, bottom: 24 },
+        rowPageBreak: 'avoid',
         head: [["Data", "Beneficiário(a)", "CPF", "Tipo de Auxílio", "Qtd", "Responsável"]],
         body: rowsEntregas,
         theme: "striped",
@@ -434,7 +471,23 @@ export function ServicoSocial() {
 
       // Assinaturas Oficiais da Liderança (Puxadas diretamente de Configurações!)
       const afterTabelaY = (doc as any).lastAutoTable?.finalY || 160;
-      const sigY = Math.max(afterTabelaY + 18, 240);
+      let sigY = Math.max(afterTabelaY + 18, 240);
+      if (afterTabelaY + 18 + 12 > 274) {
+        doc.addPage();
+        sigY = 30;
+      }
+
+      const drawSigImg = (url: string | undefined, centerX: number, lineY: number) => {
+        if (!url || typeof url !== "string" || !url.startsWith("data:image")) return;
+        try {
+          const fmt = url.includes("jpeg") || url.includes("jpg") ? "JPEG" : "PNG";
+          doc.addImage(url, fmt, centerX - 18, lineY - 12, 36, 11, undefined, "FAST");
+        } catch {
+          // ignore
+        }
+      };
+      drawSigImg(leadership.secretaria.signatureUrl, 55, sigY);
+      drawSigImg(leadership.pastor.signatureUrl, 149, sigY);
 
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.3);
@@ -444,7 +497,7 @@ export function ServicoSocial() {
       doc.setFont("helvetica", "bold");
       doc.setFontSize(8);
       doc.setTextColor(30, 41, 59);
-      doc.text(leadership.secretaria.name, 55, sigY + 4, { align: "center" });
+      doc.text((leadership.secretaria.name || "Secretaria / Ação Social").toUpperCase(), 55, sigY + 4, { align: "center", maxWidth: 68 });
       doc.setFont("helvetica", "normal");
       doc.setFontSize(7);
       doc.text("Secretaria / Departamento de Ação Social", 55, sigY + 8, { align: "center" });
@@ -453,21 +506,28 @@ export function ServicoSocial() {
       doc.line(114, sigY, 184, sigY);
       doc.setFont("helvetica", "bold");
       doc.setFontSize(8);
-      doc.text(leadership.pastor.name, 149, sigY + 4, { align: "center" });
+      doc.text((leadership.pastor.name || "Pastor Presidente / Titular").toUpperCase(), 149, sigY + 4, { align: "center", maxWidth: 68 });
       doc.setFont("helvetica", "normal");
       doc.setFontSize(7);
       doc.text("Pastor Presidente / Dirigente", 149, sigY + 8, { align: "center" });
 
-      // Rodapé Oficial
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(6.5);
-      doc.setTextColor(148, 163, 184);
-      doc.text(
-        `Documento oficial gerado pelo Sistema de Gestão Eclesiástica - ${leadership.church.name}.`,
-        105,
-        286,
-        { align: "center" }
-      );
+      // Rodapé Oficial em todas as páginas
+      const pageCount = doc.getNumberOfPages();
+      for (let i = 1; i <= pageCount; i++) {
+        doc.setPage(i);
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.3);
+        doc.line(14, 281, 196, 281);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(6.5);
+        doc.setTextColor(148, 163, 184);
+        doc.text(
+          `Documento oficial gerado pelo Sistema de Gestão Eclesiástica - ${leadership.church.name}.`,
+          14,
+          286
+        );
+        doc.text(`Página ${i} de ${pageCount}`, 196, 286, { align: "right" });
+      }
 
       doc.save(`relatorio-social-${monthFilter}-${activeBranchName.toLowerCase().replace(/\s+/g, "-")}.pdf`);
       toast.success("Relatório Consolidado de Ação Social em PDF gerado com sucesso!");
@@ -524,47 +584,57 @@ export function ServicoSocial() {
 
   return (
     <div className="space-y-6">
-      {/* Top Banner & Ações */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-card rounded-2xl border p-5 sm:p-6 shadow-2xs">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="h-10 w-10 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 flex items-center justify-center border border-rose-200 dark:border-rose-900/40">
-              <HeartHandshake className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-2xl font-bold tracking-tight text-foreground">Serviço Social & Cestas Básicas</h2>
-              <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-                Atendimento a famílias carentes, controle de cestas básicas, carência e doações da igreja.
-              </p>
-            </div>
-          </div>
+      {/* Header Executivo Limpo */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-border/70">
+        <div className="min-w-0 space-y-1">
+          <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground font-['Outfit',sans-serif]">
+            Serviço Social &amp; Cestas Básicas
+          </h2>
+          <p className="text-xs sm:text-sm text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="font-medium text-foreground/90">{activeBranchName}</span>
+            <span aria-hidden="true">·</span>
+            <span>Atendimento a famílias, controle de cestas básicas, carência e doações</span>
+          </p>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap self-stretch sm:self-auto">
-          <Button
-            onClick={() => navigate("/secretaria?tab=formularios&type=ficha-cesta-basica-analitica")}
-            variant="outline"
-            className="border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 text-xs sm:text-sm font-semibold h-9 px-3"
-            title="Abrir gerador de Ficha de Cesta Básica Versão Analítica"
-          >
-            <FileText className="mr-1.5 h-4 w-4 text-blue-600" /> Ficha Analítica
-          </Button>
-
-          <Button
-            onClick={() => navigate("/secretaria?tab=formularios&type=ficha-cesta-basica-simples")}
-            variant="outline"
-            className="border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 text-xs sm:text-sm font-semibold h-9 px-3"
-            title="Abrir gerador de Ficha de Cesta Básica Versão Simplificada"
-          >
-            <Printer className="mr-1.5 h-4 w-4 text-emerald-600" /> Ficha Simples
-          </Button>
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                variant="outline"
+                className="h-9 sm:h-10 px-3.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap shrink-0"
+              >
+                <FileText className="mr-1.5 h-4 w-4 text-primary" />
+                Fichas A4
+                <ChevronDown className="ml-1.5 h-3.5 w-3.5 text-muted-foreground" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-60 p-1.5 rounded-xl">
+              <button
+                type="button"
+                onClick={() => navigate("/secretaria?tab=formularios&type=ficha-cesta-basica-analitica")}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <FileText className="h-4 w-4 text-blue-600 shrink-0" />
+                <span>Ficha Analítica (Completa)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate("/secretaria?tab=formularios&type=ficha-cesta-basica-simples")}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <Printer className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>Ficha Simples (Econômica)</span>
+              </button>
+            </PopoverContent>
+          </Popover>
 
           <Button
             onClick={() => setIsDoacaoEstoqueOpen(true)}
             variant="outline"
-            className="border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 text-xs sm:text-sm font-semibold h-9 px-3"
+            className="h-9 sm:h-10 px-3.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/40"
           >
-            <PackagePlus className="mr-1.5 h-4 w-4 text-emerald-600" /> + Entrada Estoque
+            <PackagePlus className="mr-1.5 h-4 w-4 text-emerald-600" /> Entrada Estoque
           </Button>
 
           <Button
@@ -573,7 +643,7 @@ export function ServicoSocial() {
               setIsAtendimentoModalOpen(true);
             }}
             variant="outline"
-            className="border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 text-xs sm:text-sm font-semibold h-9 px-3"
+            className="h-9 sm:h-10 px-3.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 hover:bg-rose-50/70 dark:hover:bg-rose-950/40"
           >
             <Package className="mr-1.5 h-4 w-4 text-rose-600" /> Nova Entrega
           </Button>
@@ -583,74 +653,63 @@ export function ServicoSocial() {
               setEditingBeneficiary(null);
               setIsBeneficiarioModalOpen(true);
             }}
-            className="bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs sm:text-sm h-9 px-3.5 shadow-2xs"
+            className="bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs sm:text-sm h-9 sm:h-10 px-4 rounded-xl shadow-xs whitespace-nowrap shrink-0"
           >
             <Plus className="mr-1.5 h-4 w-4" /> Cadastrar Beneficiário
           </Button>
         </div>
       </div>
 
-      {/* Cards de Métricas */}
+      {/* Cards Interativos de Serviço Social */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Famílias */}
-        <Card className="shadow-2xs border-border/80">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div className="space-y-1">
-              <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Famílias Cadastradas</span>
-              <div className="text-2xl font-bold text-foreground">{filteredBeneficiaries.length}</div>
-              <span className="text-[11px] text-muted-foreground">Assistidas pela congregação</span>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 flex items-center justify-center">
-              <Users className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
+        <MetricCard
+          title="Famílias Cadastradas"
+          value={filteredBeneficiaries.length.toLocaleString("pt-BR")}
+          subtitle="Assistidas pela congregação"
+          icon={Users}
+          tone="blue"
+          active={activeTab === "beneficiarios"}
+          footerLeft="Cadastro socioeconômico"
+          actionLabel="Ver beneficiários"
+          onClick={() => setActiveTab("beneficiarios")}
+        />
 
-        {/* Cestas Entregues Mês */}
-        <Card className="shadow-2xs border-border/80">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div className="space-y-1">
-              <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Cestas no Mês</span>
-              <div className="text-2xl font-bold text-rose-600 dark:text-rose-400">{totalCestasEntreguesMes} un.</div>
-              <span className="text-[11px] text-muted-foreground">Concedidas no mês corrente</span>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 flex items-center justify-center">
-              <Package className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
+        <MetricCard
+          title="Cestas no Mês"
+          value={`${totalCestasEntreguesMes} un.`}
+          subtitle="Concedidas no mês corrente"
+          icon={Package}
+          tone="rose"
+          active={activeTab === "atendimentos"}
+          footerLeft="Controle de carência (30 dias)"
+          actionLabel="Ver entregas"
+          onClick={() => setActiveTab("atendimentos")}
+        />
 
-        {/* Saldo de Estoque */}
-        <Card className="shadow-2xs border-border/80">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div className="space-y-1">
-              <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Estoque Disponível</span>
-              <div className={`text-2xl font-bold ${estoqueStats.saldo <= 2 ? "text-amber-600" : "text-emerald-600 dark:text-emerald-400"}`}>
-                {estoqueStats.saldo} un.
-              </div>
-              <span className="text-[11px] text-muted-foreground">
-                {estoqueStats.saldo <= 2 ? "⚠️ Estoque baixo para atendimento" : "Prontas para distribuição"}
-              </span>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center">
-              <PackagePlus className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
+        <MetricCard
+          title="Estoque Disponível"
+          value={`${estoqueStats.saldo} un.`}
+          subtitle={estoqueStats.saldo <= 2 ? "Estoque baixo para atendimento" : "Prontas para distribuição"}
+          icon={PackagePlus}
+          tone={estoqueStats.saldo <= 2 ? "amber" : "emerald"}
+          progress={estoqueStats.entradas > 0 ? Math.min(100, Math.round((estoqueStats.saldo / estoqueStats.entradas) * 100)) : 0}
+          active={activeTab === "estoque"}
+          footerLeft={`${estoqueStats.entradas} un. recebidas no total`}
+          actionLabel="Gerenciar estoque"
+          onClick={() => setActiveTab("estoque")}
+        />
 
-        {/* Total Atendimentos Gerais */}
-        <Card className="shadow-2xs border-border/80">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div className="space-y-1">
-              <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Histórico de Auxílios</span>
-              <div className="text-2xl font-bold text-purple-600 dark:text-purple-400">{attendances.length}</div>
-              <span className="text-[11px] text-muted-foreground">Atendimentos registrados</span>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-purple-50 dark:bg-purple-950/40 text-purple-600 flex items-center justify-center">
-              <HeartHandshake className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
+        <MetricCard
+          title="Histórico de Auxílios"
+          value={filteredAttendances.length.toLocaleString("pt-BR")}
+          subtitle="Atendimentos no filtro atual"
+          icon={HeartHandshake}
+          tone="violet"
+          active={activeTab === "relatorios"}
+          footerLeft="Prestação de contas social"
+          actionLabel="Relatórios"
+          onClick={() => setActiveTab("relatorios")}
+        />
       </div>
 
       {/* Abas Principais */}
@@ -833,16 +892,29 @@ export function ServicoSocial() {
 
         {/* ABA 2: HISTÓRICO DE ATENDIMENTOS & ENTREGAS */}
         <TabsContent value="atendimentos" className="space-y-4">
-          <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between bg-card p-3 rounded-xl border">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 items-stretch sm:items-center justify-between bg-card p-3 rounded-xl border">
+            <div className="flex flex-wrap items-center gap-2">
               <Calendar className="h-4 w-4 text-muted-foreground" />
               <span className="text-xs font-semibold">Mês de Apuração:</span>
-              <Input
-                type="month"
+              <MonthYearPicker
                 value={monthFilter}
-                onChange={(e) => setMonthFilter(e.target.value)}
-                className="h-9 w-40 text-xs"
+                onChange={setMonthFilter}
+                className="w-48"
               />
+              <span className="text-xs font-semibold ml-1">Ordem:</span>
+              <Select value={reportSortOrder} onValueChange={(v: any) => setReportSortOrder(v)}>
+                <SelectTrigger className="h-9 w-48 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="data-desc">Data (Mais recente)</SelectItem>
+                  <SelectItem value="data-asc">Data (Mais antiga)</SelectItem>
+                  <SelectItem value="nome-asc">Beneficiário (A - Z)</SelectItem>
+                  <SelectItem value="nome-desc">Beneficiário (Z - A)</SelectItem>
+                  <SelectItem value="auxilio-asc">Tipo de Auxílio (A - Z)</SelectItem>
+                  <SelectItem value="qtd-desc">Maior Quantidade</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
             <div className="flex items-center gap-2">
@@ -999,15 +1071,30 @@ export function ServicoSocial() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 bg-muted/20 border rounded-xl">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-4 bg-muted/20 border rounded-xl">
                 <div className="space-y-1">
-                  <span className="text-xs font-semibold">Mês de Competência</span>
-                  <Input
-                    type="month"
+                  <span className="text-xs font-semibold block">Mês de Competência</span>
+                  <MonthYearPicker
                     value={monthFilter}
-                    onChange={(e) => setMonthFilter(e.target.value)}
-                    className="h-9 text-xs"
+                    onChange={setMonthFilter}
+                    className="w-full"
                   />
+                </div>
+                <div className="space-y-1">
+                  <span className="text-xs font-semibold">Ordem de Impressão</span>
+                  <Select value={reportSortOrder} onValueChange={(v: any) => setReportSortOrder(v)}>
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="data-desc">Data (Mais recente)</SelectItem>
+                      <SelectItem value="data-asc">Data (Mais antiga)</SelectItem>
+                      <SelectItem value="nome-asc">Beneficiário (A - Z)</SelectItem>
+                      <SelectItem value="nome-desc">Beneficiário (Z - A)</SelectItem>
+                      <SelectItem value="auxilio-asc">Tipo de Auxílio (A - Z)</SelectItem>
+                      <SelectItem value="qtd-desc">Maior Quantidade</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="sm:col-span-2 flex items-end gap-2">
                   <Button

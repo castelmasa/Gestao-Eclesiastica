@@ -1,4 +1,4 @@
-import { collection, doc, setDoc, onSnapshot, getDocs, serverTimestamp, updateDoc } from "firebase/firestore";
+import { collection, doc, setDoc, onSnapshot, getDocs, serverTimestamp, updateDoc } from "@/lib/sandboxFirestore";
 import { db } from "@/lib/firebase";
 import { logAction } from "@/lib/audit";
 
