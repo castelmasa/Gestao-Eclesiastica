@@ -432,23 +432,29 @@ export function EscalaDirigentesModal({
   // Excluir Item (Anexo 3: Executa sem window.confirm nativo)
   const confirmDeleteItem = async () => {
     if (!itemToDelete) return;
+    const targetId = itemToDelete;
     setIsDeleting(true);
     const toastId = toast.loading("Removendo culto da escala...");
 
     try {
       // Deleta do localStorage e estado primeiro para resposta instantânea
       setEscalas(prev => {
-        const filtered = prev.filter(item => item.id !== itemToDelete);
-        localStorage.setItem("escala_dirigentes_local", JSON.stringify(filtered));
+        const filtered = prev.filter(item => item.id !== targetId);
+        try {
+          localStorage.setItem("escala_dirigentes_local", JSON.stringify(filtered));
+        } catch {}
         return filtered;
       });
 
-      // Tenta deletar do Firestore em segundo plano se for ID válido
-      if (itemToDelete && !itemToDelete.startsWith("dir_") && itemToDelete.length > 8) {
+      // Tenta deletar do Firestore com timeout limitado para nunca travar o modal
+      if (targetId && targetId.length > 4) {
         try {
-          await deleteDoc(doc(db, "escalas_dirigentes", itemToDelete));
+          await Promise.race([
+            deleteDoc(doc(db, "escalas_dirigentes", targetId)),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("firestore_delete_timeout")), 2500))
+          ]);
         } catch (e) {
-          console.warn("Firestore delete background warning:", e);
+          console.warn("Firestore delete background/timeout warning:", e);
         }
       }
 
@@ -492,6 +498,14 @@ export function EscalaDirigentesModal({
 
   // Impressão A4
   const handlePrint = async () => {
+    if (document.getElementById("escala-dirigentes-print")) {
+      printDocument({
+        elementId: "escala-dirigentes-print",
+        title: `Escala_Dirigentes_Cultos_${activeBranchName.replace(/\s+/g, '_')}`,
+        orientation: "portrait"
+      });
+      return;
+    }
     const ready = await ensurePreviewMounted();
     if (!ready) {
       toast.error("Não foi possível carregar a folha de impressão.");
@@ -499,7 +513,8 @@ export function EscalaDirigentesModal({
     }
     printDocument({
       elementId: "escala-dirigentes-print",
-      title: `Escala_Dirigentes_Cultos_${activeBranchName.replace(/\s+/g, '_')}`
+      title: `Escala_Dirigentes_Cultos_${activeBranchName.replace(/\s+/g, '_')}`,
+      orientation: "portrait"
     });
   };
 
@@ -1241,7 +1256,7 @@ export function EscalaDirigentesModal({
       </Dialog>
 
       {/* MODAL DE CONFIRMAÇÃO DE EXCLUSÃO (Anexo 3 - substitui window.confirm) */}
-      <Dialog open={!!itemToDelete} onOpenChange={(open) => !open && setItemToDelete(null)}>
+      <Dialog open={!!itemToDelete} onOpenChange={(open) => { if (!open) { setIsDeleting(false); setItemToDelete(null); } }}>
         <DialogContent className="max-w-md p-6">
           <DialogHeader className="border-b pb-3">
             <div className="flex items-center gap-2">

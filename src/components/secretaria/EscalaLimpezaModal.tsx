@@ -284,12 +284,6 @@ export function EscalaLimpezaModal({
     };
 
     try {
-      await setDoc(doc(db, "escalas_limpeza", itemId), {
-        ...payload,
-        branchId: activeBranchId,
-        updatedAt: serverTimestamp()
-      });
-
       setEscalas(prev => {
         const idx = prev.findIndex(item => item.id === itemId);
         let updated: LimpezaEscalaItem[];
@@ -303,6 +297,15 @@ export function EscalaLimpezaModal({
         localStorage.setItem("escala_limpeza_local", JSON.stringify(updated));
         return updated;
       });
+
+      await Promise.race([
+        setDoc(doc(db, "escalas_limpeza", itemId), {
+          ...payload,
+          branchId: activeBranchId,
+          updatedAt: serverTimestamp()
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("firestore_save_timeout")), 3000))
+      ]);
 
       toast.success(editingId ? "Escala atualizada com sucesso!" : "Escala de limpeza gravada!", { id: toastId });
 
@@ -320,8 +323,9 @@ export function EscalaLimpezaModal({
         observacoes: ""
       });
     } catch (err) {
-      console.error(err);
-      toast.error("Erro ao salvar no banco. Gravado localmente.", { id: toastId });
+      console.warn("Firestore save timeout/error (salvo localmente):", err);
+      toast.success(editingId ? "Escala atualizada com sucesso!" : "Escala de limpeza gravada!", { id: toastId });
+      setEditingId(null);
     } finally {
       setIsSaving(false);
     }
@@ -334,21 +338,27 @@ export function EscalaLimpezaModal({
 
   const confirmDeleteItem = async () => {
     if (!itemToDelete) return;
+    const targetId = itemToDelete;
     setIsDeleting(true);
     const toastId = toast.loading("Removendo escala de limpeza...");
 
     try {
       setEscalas(prev => {
-        const filtered = prev.filter(item => item.id !== itemToDelete);
-        localStorage.setItem("escala_limpeza_local", JSON.stringify(filtered));
+        const filtered = prev.filter(item => item.id !== targetId);
+        try {
+          localStorage.setItem("escala_limpeza_local", JSON.stringify(filtered));
+        } catch {}
         return filtered;
       });
 
-      if (itemToDelete && !itemToDelete.startsWith("lim_") && itemToDelete.length > 8) {
+      if (targetId && targetId.length > 4) {
         try {
-          await deleteDoc(doc(db, "escalas_limpeza", itemToDelete));
+          await Promise.race([
+            deleteDoc(doc(db, "escalas_limpeza", targetId)),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("firestore_delete_timeout")), 2500))
+          ]);
         } catch (e) {
-          console.warn("Firestore delete background warning:", e);
+          console.warn("Firestore delete background/timeout warning:", e);
         }
       }
 
@@ -457,6 +467,14 @@ export function EscalaLimpezaModal({
 
   // Impressão A4
   const handlePrint = async () => {
+    if (document.getElementById("escala-limpeza-print")) {
+      printDocument({
+        elementId: "escala-limpeza-print",
+        title: `Escala_Limpeza_Conservacao_${activeBranchName.replace(/\s+/g, '_')}`,
+        orientation: "portrait"
+      });
+      return;
+    }
     const ready = await ensurePreviewMounted();
     if (!ready) {
       toast.error("Não foi possível carregar a folha de impressão.");
@@ -464,7 +482,8 @@ export function EscalaLimpezaModal({
     }
     printDocument({
       elementId: "escala-limpeza-print",
-      title: `Escala_Limpeza_Conservacao_${activeBranchName.replace(/\s+/g, '_')}`
+      title: `Escala_Limpeza_Conservacao_${activeBranchName.replace(/\s+/g, '_')}`,
+      orientation: "portrait"
     });
   };
 
@@ -1032,7 +1051,7 @@ export function EscalaLimpezaModal({
     </Dialog>
 
     {/* MODAL DE CONFIRMAÇÃO DE EXCLUSÃO (Anexo 3) */}
-    <Dialog open={!!itemToDelete} onOpenChange={(open) => !open && setItemToDelete(null)}>
+    <Dialog open={!!itemToDelete} onOpenChange={(open) => { if (!open) { setIsDeleting(false); setItemToDelete(null); } }}>
       <DialogContent className="max-w-md p-6">
         <DialogHeader className="border-b pb-3">
           <div className="flex items-center gap-2">

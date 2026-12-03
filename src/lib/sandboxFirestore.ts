@@ -27,8 +27,61 @@ import {
   serializeDemoValue,
   hydrateDemoValue,
 } from "./demoSandbox";
+import { toast } from "sonner";
 
 export { Timestamp };
+
+const QUOTA_COOLDOWN_KEY = "church_fs_write_quota_until";
+let writeQuotaExhaustedUntil = (() => {
+  try {
+    const raw = localStorage.getItem(QUOTA_COOLDOWN_KEY);
+    return raw ? Number(raw) || 0 : 0;
+  } catch {
+    return 0;
+  }
+})();
+let quotaToastShown = false;
+
+export function isFirestoreWriteQuotaExhausted(): boolean {
+  return Date.now() < writeQuotaExhaustedUntil;
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  const code = String((err as any)?.code || "").toLowerCase();
+  const msg = String((err as any)?.message || err || "").toLowerCase();
+  return (
+    code.includes("resource-exhausted") ||
+    msg.includes("resource-exhausted") ||
+    msg.includes("quota limit exceeded") ||
+    msg.includes("quota exceeded")
+  );
+}
+
+async function runGuardedWrite<T>(fn: () => Promise<T>): Promise<T> {
+  if (isFirestoreWriteQuotaExhausted()) {
+    const err = new Error("Quota limit exceeded: free daily Firestore write units exhausted.");
+    (err as any).code = "resource-exhausted";
+    throw err;
+  }
+  try {
+    return await fn();
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      writeQuotaExhaustedUntil = Date.now() + 10 * 60_000;
+      try {
+        localStorage.setItem(QUOTA_COOLDOWN_KEY, String(writeQuotaExhaustedUntil));
+      } catch {}
+      if (!quotaToastShown) {
+        quotaToastShown = true;
+        toast.warning(
+          "Cota diária gratuita de gravações do Firestore atingida. Alterações seguem em cache local até a renovação diária da cota.",
+          { duration: 9000 }
+        );
+      }
+    }
+    throw err;
+  }
+}
 
 interface DemoCollectionRef {
   __demoType: "collection";
@@ -376,7 +429,7 @@ export async function addDoc(colRef: any, data: Record<string, any>): Promise<an
       path: `${colRef.path}/${id}`,
     } as DemoDocRef;
   }
-  return fbAddDoc(colRef, data);
+  return runGuardedWrite(() => fbAddDoc(colRef, data));
 }
 
 export async function setDoc(
@@ -400,7 +453,9 @@ export async function setDoc(
     notifyDemoCollection(docRef.collectionPath);
     return;
   }
-  return options ? fbSetDoc(docRef, data, options) : fbSetDoc(docRef, data);
+  return runGuardedWrite(() =>
+    options ? fbSetDoc(docRef, data, options) : fbSetDoc(docRef, data)
+  );
 }
 
 export async function updateDoc(docRef: any, data: Record<string, any>): Promise<void> {
@@ -417,7 +472,7 @@ export async function updateDoc(docRef: any, data: Record<string, any>): Promise
     notifyDemoCollection(docRef.collectionPath);
     return;
   }
-  return fbUpdateDoc(docRef, data);
+  return runGuardedWrite(() => fbUpdateDoc(docRef, data));
 }
 
 export async function deleteDoc(docRef: any): Promise<void> {
@@ -430,7 +485,7 @@ export async function deleteDoc(docRef: any): Promise<void> {
     }
     return;
   }
-  return fbDeleteDoc(docRef);
+  return runGuardedWrite(() => fbDeleteDoc(docRef));
 }
 
 export function onSnapshot(

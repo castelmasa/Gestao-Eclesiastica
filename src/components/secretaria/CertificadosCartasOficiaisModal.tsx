@@ -47,6 +47,9 @@ import {
   Bookmark,
   Search,
   Loader2,
+  Star,
+  Database,
+  Eraser,
 } from "lucide-react";
 import { toast } from "sonner";
 import { toPng } from "html-to-image";
@@ -55,7 +58,16 @@ import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
 import { getChurchLeadershipConfig, getResolvedReportChurchConfig } from "@/lib/churchConfigHelper";
 import { useBranch } from "@/contexts/BranchContext";
 import { auth, db } from "@/lib/firebase";
-import { collection, addDoc, deleteDoc, doc, onSnapshot } from "@/lib/sandboxFirestore";
+import { collection, addDoc, setDoc, updateDoc, deleteDoc, doc, onSnapshot, isFirestoreWriteQuotaExhausted } from "@/lib/sandboxFirestore";
+import {
+  loadPersistedBgModels,
+  savePersistedBgModels,
+  loadPersistedBgByType,
+  savePersistedBgByType,
+  loadDeletedBgIds,
+  addDeletedBgId,
+} from "@/lib/certificateBgStorage";
+import { printDocument } from "@/lib/printUtils";
 
 export type DocType = "batismo" | "apresentacao" | "membrasia" | "consagracao" | "casamento" | "curso";
 
@@ -108,6 +120,8 @@ interface CertificateStyleSnapshot {
   headerLogoSize: number;
   headerLogoColorMode: ColorTintMode;
   headerLogoColorHex: string;
+  removeLogoBg?: boolean;
+  logoBgTolerance?: number;
   borderPattern: "gold_double" | "filigrana_royal" | "moldura_tripla" | "minimalista" | "none";
   sealType: "none" | "red_ribbon" | "silver_badge" | "emerald_seal";
   showWatermark: boolean;
@@ -209,6 +223,206 @@ interface CustomBgModel {
   name: string;
   url: string;
   createdAt: string;
+  assignedModels?: DocType[];
+  defaultForModels?: DocType[];
+  fit?: "cover" | "contain" | "fill";
+  opacity?: number;
+  colorMode?: ColorTintMode;
+  colorHex?: string;
+  branchId?: string;
+  createdBy?: string;
+  isCloud?: boolean;
+}
+
+const ALL_DOC_TYPES: DocType[] = ["batismo", "apresentacao", "membrasia", "consagracao", "casamento", "curso"];
+
+async function compressBgImageToDataUrl(file: File): Promise<string> {
+  const rawUrl: string = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const timer = window.setTimeout(() => reject(new Error("Tempo limite ao ler arquivo")), 8000);
+    reader.onload = (e) => {
+      window.clearTimeout(timer);
+      if (typeof e.target?.result === "string") resolve(e.target.result);
+      else reject(new Error("Falha ao ler arquivo"));
+    };
+    reader.onerror = () => {
+      window.clearTimeout(timer);
+      reject(new Error("Erro na leitura do arquivo"));
+    };
+    reader.readAsDataURL(file);
+  });
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (url: string) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(imgTimer);
+      resolve(url);
+    };
+    const imgTimer = window.setTimeout(() => finish(rawUrl), 8000);
+
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const renderScaled = (maxDim: number, mime: string, quality: number) => {
+          const ratio = Math.min(maxDim / (img.width || maxDim), maxDim / (img.height || maxDim), 1);
+          const w = Math.max(1, Math.round(img.width * ratio));
+          const h = Math.max(1, Math.round(img.height * ratio));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return rawUrl;
+          if (mime === "image/jpeg") {
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, w, h);
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          return canvas.toDataURL(mime, quality);
+        };
+
+        const isPng = file.type === "image/png";
+        if (isPng) {
+          const pngTry = renderScaled(1300, "image/png", 0.9);
+          if (pngTry.length <= 450000) {
+            finish(pngTry);
+            return;
+          }
+        }
+
+        const candidates = [
+          renderScaled(1400, "image/jpeg", 0.84),
+          renderScaled(1200, "image/jpeg", 0.78),
+          renderScaled(1000, "image/jpeg", 0.68),
+        ];
+        const best = candidates.find((c) => c.length <= 450000) || candidates[candidates.length - 1];
+        finish(best);
+      } catch {
+        finish(rawUrl);
+      }
+    };
+    img.onerror = () => finish(rawUrl);
+    img.src = rawUrl;
+  });
+}
+
+async function removeWhiteBgFromLogoUrl(srcUrl: string, tolerance: number): Promise<string | null> {
+  let objectUrlToRevoke: string | null = null;
+  try {
+    let loadSrc = srcUrl;
+    if (/^https?:\/\//i.test(srcUrl)) {
+      const resp = await fetch(srcUrl, { mode: "cors" });
+      if (resp.ok) {
+        const blob = await resp.blob();
+        objectUrlToRevoke = URL.createObjectURL(blob);
+        loadSrc = objectUrlToRevoke;
+      }
+    }
+
+    const img: HTMLImageElement = await new Promise((resolve, reject) => {
+      const el = new Image();
+      if (!loadSrc.startsWith("data:") && !loadSrc.startsWith("blob:")) {
+        el.crossOrigin = "anonymous";
+      }
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Falha ao carregar imagem da logo"));
+      el.src = loadSrc;
+    });
+
+    const maxDim = 900;
+    const scale = Math.min(maxDim / (img.width || maxDim), maxDim / (img.height || maxDim), 1);
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    ctx.drawImage(img, 0, 0, w, h);
+    const imageData = ctx.getImageData(0, 0, w, h);
+    const data = imageData.data;
+
+    // Distância máxima em relação ao branco puro (#FFFFFF)
+    const maxDist = Math.max(12, tolerance * 1.75);
+    const isBgCandidate = (idx: number) => {
+      const p = idx * 4;
+      const a = data[p + 3];
+      if (a < 15) return true;
+      const dr = 255 - data[p];
+      const dg = 255 - data[p + 1];
+      const db = 255 - data[p + 2];
+      const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+      return dist <= maxDist;
+    };
+
+    const total = w * h;
+    const visited = new Uint8Array(total);
+    const queue = new Int32Array(total);
+    let head = 0;
+    let tail = 0;
+
+    // Inicia flood-fill a partir de todas as bordas da imagem para não apagar brancos internos do brasão
+    const pushIfCandidate = (idx: number) => {
+      if (!visited[idx] && isBgCandidate(idx)) {
+        visited[idx] = 1;
+        queue[tail++] = idx;
+      }
+    };
+
+    for (let x = 0; x < w; x++) {
+      pushIfCandidate(x);
+      pushIfCandidate((h - 1) * w + x);
+    }
+    for (let y = 0; y < h; y++) {
+      pushIfCandidate(y * w);
+      pushIfCandidate(y * w + (w - 1));
+    }
+
+    while (head < tail) {
+      const curr = queue[head++];
+      const x = curr % w;
+      const y = Math.floor(curr / w);
+      data[curr * 4 + 3] = 0;
+
+      if (x > 0) pushIfCandidate(curr - 1);
+      if (x < w - 1) pushIfCandidate(curr + 1);
+      if (y > 0) pushIfCandidate(curr - w);
+      if (y < h - 1) pushIfCandidate(curr + w);
+    }
+
+    // Suavização leve na borda adjacente ao fundo removido
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const idx = y * w + x;
+        if (visited[idx]) continue;
+        const hasTransparentNeighbor =
+          visited[idx - 1] || visited[idx + 1] || visited[idx - w] || visited[idx + w];
+        if (hasTransparentNeighbor) {
+          const p = idx * 4;
+          const dr = 255 - data[p];
+          const dg = 255 - data[p + 1];
+          const db = 255 - data[p + 2];
+          const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+          if (dist < maxDist * 1.35) {
+            const factor = Math.max(0, Math.min(1, (dist - maxDist * 0.65) / (maxDist * 0.7)));
+            data[p + 3] = Math.round(data[p + 3] * factor);
+          }
+        }
+      }
+    }
+
+    ctx.putImageData(imageData, 0, 0);
+    return canvas.toDataURL("image/png");
+  } catch {
+    return null;
+  } finally {
+    if (objectUrlToRevoke) {
+      URL.revokeObjectURL(objectUrlToRevoke);
+    }
+  }
 }
 
 interface CertificadosCartasOficiaisModalProps {
@@ -506,11 +720,11 @@ export function CertificadosCartasOficiaisModal({
 
   // Background Models, Textures, Uploads & Logo Customization (Tamanho + Coloração)
   const [bgType, setBgType] = useState<"white" | "pergaminho" | "marfim" | "ouro_soft" | "azul_royal" | "vinho_imperial" | "esmeralda" | "custom_img">("pergaminho");
-  const [bgImageFit, setBgImageFit] = useState<"cover" | "contain" | "fill">("contain");
+  const [bgImageFit, setBgImageFit] = useState<"cover" | "contain" | "fill">("cover");
   const [customBgImageUrl, setCustomBgImageUrl] = useState<string>("");
   const [activeBgModelId, setActiveBgModelId] = useState<string | null>(null);
-  const [customBgScale, setCustomBgScale] = useState<number>(85);
-  const [customBgOpacity, setCustomBgOpacity] = useState<number>(0.22);
+  const [customBgScale, setCustomBgScale] = useState<number>(100);
+  const [customBgOpacity, setCustomBgOpacity] = useState<number>(1);
   const [customBgColorMode, setCustomBgColorMode] = useState<ColorTintMode>("original");
   const [customBgColorHex, setCustomBgColorHex] = useState<string>("#92400E");
 
@@ -524,13 +738,16 @@ export function CertificadosCartasOficiaisModal({
     }
   });
 
-  // Logo da Igreja (Cabeçalho): upload opcional, tamanho e coloração
+  // Logo da Igreja (Cabeçalho e Marca d'Água): upload opcional, tamanho, coloração e remoção de fundo branco
   const [customHeaderLogoUrl, setCustomHeaderLogoUrl] = useState<string>("");
   const [headerLogoSize, setHeaderLogoSize] = useState<number>(60);
   const [headerLogoColorMode, setHeaderLogoColorMode] = useState<ColorTintMode>("original");
   const [headerLogoColorHex, setHeaderLogoColorHex] = useState<string>("#92400E");
+  const [removeLogoBg, setRemoveLogoBg] = useState<boolean>(false);
+  const [logoBgTolerance, setLogoBgTolerance] = useState<number>(30);
+  const [processedLogoUrl, setProcessedLogoUrl] = useState<string | null>(null);
 
-  // Saved Custom Background Models Gallery (stored in localStorage)
+  // Banco de Panos de Fundo (Firestore + cache local organizado por modelo)
   const [savedBgModels, setSavedBgModels] = useState<CustomBgModel[]>(() => {
     try {
       const saved = localStorage.getItem("church_certificate_bg_models");
@@ -539,9 +756,27 @@ export function CertificadosCartasOficiaisModal({
       return [];
     }
   });
+  const [bgUploadName, setBgUploadName] = useState<string>("");
+  const [bgTargetModels, setBgTargetModels] = useState<DocType[]>(["batismo"]);
+  const [bgSetAsDefault, setBgSetAsDefault] = useState<boolean>(true);
+  const [bgGalleryFilter, setBgGalleryFilter] = useState<"current" | "all">("current");
+  const [bgSaving, setBgSaving] = useState<boolean>(false);
+  const [bgUploadStatus, setBgUploadStatus] = useState<string>("");
 
   const [borderPattern, setBorderPattern] = useState<"gold_double" | "filigrana_royal" | "moldura_tripla" | "minimalista" | "none">("gold_double");
+  const [lastBorderPattern, setLastBorderPattern] = useState<"gold_double" | "filigrana_royal" | "moldura_tripla" | "minimalista">("gold_double");
   const [sealType, setSealType] = useState<"none" | "red_ribbon" | "silver_badge" | "emerald_seal">("none");
+
+  const handleToggleBorder = (enabled: boolean) => {
+    if (enabled) {
+      setBorderPattern(lastBorderPattern || "gold_double");
+    } else {
+      if (borderPattern !== "none") {
+        setLastBorderPattern(borderPattern);
+      }
+      setBorderPattern("none");
+    }
+  };
 
   const [showWatermark, setShowWatermark] = useState<boolean>(true);
   const [watermarkOpacity, setWatermarkOpacity] = useState<number>(0.05);
@@ -590,6 +825,9 @@ export function CertificadosCartasOficiaisModal({
   const pastorSigInputRef = useRef<HTMLInputElement>(null);
   const secSigInputRef = useRef<HTMLInputElement>(null);
   const previewViewportRef = useRef<HTMLDivElement>(null);
+  const deletedBgIdsRef = useRef<Set<string>>(new Set());
+  const initialBgAppliedRef = useRef<boolean>(false);
+  const syncingPendingBgRef = useRef<boolean>(false);
   const [previewScale, setPreviewScale] = useState<number>(0.65);
 
   // Escala automática do preview A4 para caber por inteiro na visualização sem cortes
@@ -728,11 +966,119 @@ export function CertificadosCartasOficiaisModal({
       }
     );
 
+    const unsubBackgrounds = onSnapshot(
+      collection(db, "certificate_backgrounds"),
+      (snapshot: any) => {
+        const cloudList: CustomBgModel[] = [];
+        snapshot.forEach((docSnap: any) => {
+          if (deletedBgIdsRef.current.has(docSnap.id)) return;
+          const data = docSnap.data();
+          if (data && data.url) {
+            cloudList.push({ id: docSnap.id, ...data, isCloud: true } as CustomBgModel);
+          }
+        });
+        cloudList.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+        setSavedBgModels((prevLocal) => {
+          const legacyLocals = prevLocal.filter(
+            (item) =>
+              !deletedBgIdsRef.current.has(item.id) &&
+              !cloudList.some((c) => c.id === item.id || (c.url && c.url === item.url))
+          );
+          const merged = [...cloudList, ...legacyLocals];
+          void savePersistedBgModels(merged);
+          return merged;
+        });
+      },
+      (err: unknown) => {
+        logFirestoreError(err, OperationType.LIST, "certificate_backgrounds");
+      }
+    );
+
     return () => {
       unsubHistory();
       unsubPresets();
+      unsubBackgrounds();
     };
   }, [isOpen, currentBranch]);
+
+  // Hidratação persistente do IndexedDB ao abrir o modal (suporta dezenas de imagens sem limite de 5MB)
+  useEffect(() => {
+    if (!isOpen) {
+      initialBgAppliedRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      const [deletedIds, persistedModels, persistedByType] = await Promise.all([
+        loadDeletedBgIds(),
+        loadPersistedBgModels<CustomBgModel>(),
+        loadPersistedBgByType<Partial<Record<DocType, PerModelBgConfig>>>(),
+      ]);
+      if (cancelled) return;
+
+      deletedBgIdsRef.current = new Set(deletedIds);
+
+      if (persistedModels.length > 0) {
+        setSavedBgModels((prev) => {
+          const map = new Map<string, CustomBgModel>();
+          for (const item of prev) {
+            if (item?.id && !deletedBgIdsRef.current.has(item.id)) {
+              map.set(item.id, item);
+            }
+          }
+          for (const item of persistedModels) {
+            if (item?.id && !deletedBgIdsRef.current.has(item.id) && !map.has(item.id)) {
+              map.set(item.id, item);
+            }
+          }
+          const merged = Array.from(map.values()).sort((a, b) =>
+            (b.createdAt || "").localeCompare(a.createdAt || "")
+          );
+          return merged;
+        });
+      }
+
+      if (persistedByType && Object.keys(persistedByType).length > 0) {
+        setCustomBgByType((prev) => ({ ...persistedByType, ...prev }));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  // Restaura automaticamente o fundo padrão salvo ao abrir o modal pela primeira vez
+  useEffect(() => {
+    if (!isOpen || initialBgAppliedRef.current) return;
+    const cloudDefault =
+      savedBgModels.find((m) => m.defaultForModels?.includes(docType)) ||
+      savedBgModels.find((m) => m.assignedModels?.includes(docType) && (!m.defaultForModels || m.defaultForModels.length === 0));
+    const modelBg = customBgByType[docType];
+
+    if (cloudDefault?.url) {
+      initialBgAppliedRef.current = true;
+      setCustomBgImageUrl(cloudDefault.url);
+      setActiveBgModelId(cloudDefault.id);
+      setBgImageFit(cloudDefault.fit || "cover");
+      setCustomBgScale(cloudDefault.fit === "contain" ? 90 : 100);
+      setCustomBgOpacity(typeof cloudDefault.opacity === "number" && cloudDefault.opacity > 0.35 ? cloudDefault.opacity : 1);
+      setCustomBgColorMode(cloudDefault.colorMode || "original");
+      setCustomBgColorHex(cloudDefault.colorHex || "#92400E");
+      setBgType("custom_img");
+    } else if (modelBg?.url) {
+      initialBgAppliedRef.current = true;
+      setCustomBgImageUrl(modelBg.url);
+      setActiveBgModelId(modelBg.modelId || null);
+      setBgImageFit(modelBg.fit);
+      setCustomBgScale(modelBg.scale);
+      setCustomBgOpacity(typeof modelBg.opacity === "number" && modelBg.opacity > 0.35 ? modelBg.opacity : 1);
+      setCustomBgColorMode(modelBg.colorMode);
+      setCustomBgColorHex(modelBg.colorHex);
+      setBgType("custom_img");
+    }
+  }, [isOpen, docType, savedBgModels, customBgByType]);
 
   // Atualiza automaticamente o texto do corpo com as datas corretas sempre que mudar tipo, data, cargo ou curso (a menos que o usuário tenha editado manualmente)
   useEffect(() => {
@@ -757,9 +1103,7 @@ export function CertificadosCartasOficiaisModal({
           colorHex: customBgColorHex,
         },
       };
-      try {
-        localStorage.setItem("church_certificate_bg_by_type", JSON.stringify(next));
-      } catch {}
+      void savePersistedBgByType(next);
       return next;
     });
   }, [bgType, customBgImageUrl, activeBgModelId, bgImageFit, customBgScale, customBgOpacity, customBgColorMode, customBgColorHex, docType]);
@@ -861,22 +1205,35 @@ export function CertificadosCartasOficiaisModal({
       setColorAccentBorder("#059669");
     }
 
-    // Carrega imagem de fundo personalizada vinculada a este modelo (se houver)
+    // Busca no Banco de Fundos (nuvem) ou cache local a imagem vinculada ao modelo escolhido
+    const cloudDefault =
+      savedBgModels.find((m) => m.defaultForModels?.includes(type)) ||
+      savedBgModels.find((m) => m.assignedModels?.includes(type) && m.defaultForModels?.length === 0);
     const modelBg = customBgByType[type];
-    if (modelBg?.url) {
+
+    setBgTargetModels([type]);
+
+    if (cloudDefault?.url) {
+      setCustomBgImageUrl(cloudDefault.url);
+      setActiveBgModelId(cloudDefault.id);
+      setBgImageFit(cloudDefault.fit || "cover");
+      setCustomBgScale(cloudDefault.fit === "contain" ? 90 : 100);
+      setCustomBgOpacity(typeof cloudDefault.opacity === "number" && cloudDefault.opacity > 0.35 ? cloudDefault.opacity : 1);
+      setCustomBgColorMode(cloudDefault.colorMode || "original");
+      setCustomBgColorHex(cloudDefault.colorHex || "#92400E");
+      setBgType("custom_img");
+    } else if (modelBg?.url) {
       setCustomBgImageUrl(modelBg.url);
       setActiveBgModelId(modelBg.modelId || null);
       setBgImageFit(modelBg.fit);
       setCustomBgScale(modelBg.scale);
-      setCustomBgOpacity(modelBg.opacity);
+      setCustomBgOpacity(typeof modelBg.opacity === "number" && modelBg.opacity > 0.35 ? modelBg.opacity : 1);
       setCustomBgColorMode(modelBg.colorMode);
       setCustomBgColorHex(modelBg.colorHex);
       setBgType("custom_img");
-    } else if (bgType === "custom_img") {
-      if (type === "apresentacao" || type === "casamento") setBgType("marfim");
-      else if (type === "curso") setBgType("white");
-      else setBgType("pergaminho");
     } else {
+      setCustomBgImageUrl("");
+      setActiveBgModelId(null);
       if (type === "apresentacao" || type === "casamento") setBgType("marfim");
       else if (type === "curso") setBgType("white");
       else setBgType("pergaminho");
@@ -962,64 +1319,341 @@ export function CertificadosCartasOficiaisModal({
     }
   };
 
-  // Upload and Save Custom Background Models (vincula automaticamente ao modelo selecionado)
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 8 * 1024 * 1024) {
-        toast.error("Imagem muito grande! Selecione um arquivo menor que 8MB.");
-        e.target.value = "";
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          const urlStr = event.target.result as string;
-          const modelId = `bg_model_${Date.now()}`;
-          setCustomBgImageUrl(urlStr);
-          setActiveBgModelId(modelId);
-          setBgType("custom_img");
-
-          const modelName = file.name.replace(/\.[^/.]+$/, "") || `Modelo Fundo ${savedBgModels.length + 1}`;
-          const newModel: CustomBgModel = {
-            id: modelId,
-            name: modelName,
-            url: urlStr,
-            createdAt: new Date().toLocaleDateString("pt-BR")
-          };
-
-          const updated = [newModel, ...savedBgModels];
-          setSavedBgModels(updated);
-          try {
-            localStorage.setItem("church_certificate_bg_models", JSON.stringify(updated));
-          } catch (err) {
-            console.warn("Storage quota limit reached for bg models gallery:", err);
-          }
-
-          toast.success(`Imagem adicionada e aplicada ao modelo "${DOC_TYPE_LABELS[docType]}"!`);
-        }
-      };
-      reader.readAsDataURL(file);
-    }
-    e.target.value = "";
+  const withFirestoreTimeout = async <T,>(promise: Promise<T>, ms = 2500): Promise<T> => {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => setTimeout(() => reject(new Error("firestore_timeout")), ms)),
+    ]);
   };
 
+  // Upload e Cadastro Organizado no Banco de Panos de Fundo (1 ou vários arquivos + Firestore + Cache Local)
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selectedFiles = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (selectedFiles.length === 0) return;
+
+    const validFiles = selectedFiles.filter((f) => f.size <= 12 * 1024 * 1024);
+    const skippedCount = selectedFiles.length - validFiles.length;
+    if (skippedCount > 0) {
+      toast.warning(`${skippedCount} arquivo(s) ignorado(s) por exceder 12MB.`);
+    }
+    if (validFiles.length === 0) return;
+
+    setBgSaving(true);
+    setBgUploadStatus(
+      validFiles.length > 1
+        ? `Processando ${validFiles.length} fundos...`
+        : "Salvando no banco..."
+    );
+    const toastId = toast.loading(
+      validFiles.length > 1
+        ? `Processando e salvando ${validFiles.length} panos de fundo...`
+        : "Otimizando e salvando pano de fundo..."
+    );
+
+    const assigned: DocType[] = bgTargetModels.length > 0 ? bgTargetModels : [docType];
+    const addedModels: CustomBgModel[] = [];
+    let cloudSavedCount = 0;
+
+    try {
+      // Se definido como padrão, desmarca padrão de outros fundos para os mesmos modelos (não bloqueante)
+      if (bgSetAsDefault) {
+        const conflicting = savedBgModels.filter(
+          (m) => m.isCloud && m.defaultForModels?.some((d) => assigned.includes(d))
+        );
+        if (conflicting.length > 0) {
+          void Promise.all(
+            conflicting.map((c) =>
+              withFirestoreTimeout(
+                updateDoc(doc(db, "certificate_backgrounds", c.id), {
+                  defaultForModels: (c.defaultForModels || []).filter((d) => !assigned.includes(d)),
+                }),
+                2000
+              ).catch(() => undefined)
+            )
+          );
+        }
+      }
+
+      for (let i = 0; i < validFiles.length; i++) {
+        const file = validFiles[i];
+        if (validFiles.length > 1) {
+          setBgUploadStatus(`Salvando ${i + 1} de ${validFiles.length}...`);
+        }
+
+        try {
+          const optimizedUrl = await compressBgImageToDataUrl(file);
+          const cleanFileName = file.name.replace(/\.[^/.]+$/, "").trim();
+          const modelName =
+            validFiles.length === 1
+              ? bgUploadName.trim() || cleanFileName || `Fundo ${DOC_TYPE_LABELS[docType]}`
+              : bgUploadName.trim()
+                ? `${bgUploadName.trim()} - ${cleanFileName || i + 1}`
+                : cleanFileName || `Fundo ${DOC_TYPE_LABELS[docType]} ${i + 1}`;
+
+          const defaults: DocType[] = bgSetAsDefault && i === 0 ? assigned : [];
+          const createdAtIso = new Date(Date.now() + i).toISOString();
+          const savedId = `bg_model_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+
+          const payload = stripUndefinedDeep({
+            name: modelName,
+            url: optimizedUrl,
+            assignedModels: assigned,
+            defaultForModels: defaults,
+            fit: bgImageFit === "contain" ? "cover" : bgImageFit,
+            opacity: customBgOpacity,
+            colorMode: customBgColorMode,
+            colorHex: customBgColorHex,
+            branchId: currentBranch || "sede",
+            createdAt: createdAtIso,
+            createdBy: auth.currentUser?.email || "secretaria",
+          });
+
+          const localModel: CustomBgModel = {
+            id: savedId,
+            name: modelName,
+            url: optimizedUrl,
+            createdAt: createdAtIso,
+            assignedModels: assigned,
+            defaultForModels: defaults,
+            fit: payload.fit,
+            opacity: customBgOpacity,
+            colorMode: customBgColorMode,
+            colorHex: customBgColorHex,
+            branchId: currentBranch || "sede",
+            isCloud: false,
+          };
+
+          // Atualiza imediatamente na galeria e persistência local (IndexedDB + localStorage)
+          setSavedBgModels((prev) => {
+            const cleanedPrev = defaults.length
+              ? prev.map((p) => ({
+                  ...p,
+                  defaultForModels: (p.defaultForModels || []).filter((d) => !defaults.includes(d)),
+                }))
+              : prev;
+            const updated = [localModel, ...cleanedPrev.filter((x) => x.id !== savedId)];
+            void savePersistedBgModels(updated);
+            return updated;
+          });
+
+          let savedCloud = false;
+          try {
+            await withFirestoreTimeout(
+              setDoc(doc(db, "certificate_backgrounds", savedId), payload),
+              2500
+            );
+            savedCloud = true;
+            cloudSavedCount++;
+            setSavedBgModels((prev) => {
+              const updated = prev.map((m) => (m.id === savedId ? { ...m, isCloud: true } : m));
+              void savePersistedBgModels(updated);
+              return updated;
+            });
+          } catch (err) {
+            logFirestoreError(err, OperationType.CREATE, "certificate_backgrounds");
+          }
+
+          addedModels.push({ ...localModel, isCloud: savedCloud });
+        } catch (fileErr) {
+          console.warn(`Erro ao processar arquivo ${file.name}:`, fileErr);
+        }
+      }
+
+      if (addedModels.length > 0) {
+        const previewTarget = addedModels[0];
+        setCustomBgImageUrl(previewTarget.url);
+        setActiveBgModelId(previewTarget.id);
+        setBgType("custom_img");
+        setBgImageFit(previewTarget.fit || "cover");
+        setCustomBgScale(100);
+        setBgUploadName("");
+
+        if (addedModels.length === 1) {
+          toast.success(
+            cloudSavedCount > 0
+              ? `Fundo "${addedModels[0].name}" salvo no banco para ${assigned.map((t) => DOC_TYPE_LABELS[t]).join(", ")}!`
+              : `Fundo "${addedModels[0].name}" adicionado ao acervo local para ${DOC_TYPE_LABELS[docType]}!`,
+            { id: toastId }
+          );
+        } else {
+          toast.success(
+            cloudSavedCount === addedModels.length
+              ? `${addedModels.length} panos de fundo salvos no banco!`
+              : `${addedModels.length} panos de fundo adicionados ao acervo!`,
+            { id: toastId }
+          );
+        }
+      } else {
+        toast.error("Não foi possível processar as imagens selecionadas.", { id: toastId });
+      }
+    } catch {
+      toast.error("Não foi possível processar a imagem.", { id: toastId });
+    } finally {
+      setBgSaving(false);
+      setBgUploadStatus("");
+    }
+  };
+
+  const syncPendingBgModelsToCloud = async (showFeedback = false) => {
+    if (syncingPendingBgRef.current || isFirestoreWriteQuotaExhausted()) return;
+    const pending = savedBgModels.filter((m) => !m.isCloud && m.url);
+    if (pending.length === 0) return;
+    syncingPendingBgRef.current = true;
+    let syncedCount = 0;
+    try {
+      for (const item of pending) {
+        if (isFirestoreWriteQuotaExhausted()) break;
+        try {
+          const payload = stripUndefinedDeep({
+            name: item.name,
+            url: item.url,
+            assignedModels: item.assignedModels || [docType],
+            defaultForModels: item.defaultForModels || [],
+            fit: item.fit || "cover",
+            opacity: item.opacity ?? 0.25,
+            colorMode: item.colorMode || "original",
+            colorHex: item.colorHex || "#92400E",
+            branchId: item.branchId || currentBranch || "sede",
+            createdAt: item.createdAt || new Date().toISOString(),
+            createdBy: item.createdBy || auth.currentUser?.email || "secretaria",
+          });
+          await withFirestoreTimeout(
+            setDoc(doc(db, "certificate_backgrounds", item.id), payload),
+            3000
+          );
+          syncedCount++;
+          setSavedBgModels((prev) => {
+            const updated = prev.map((m) => (m.id === item.id ? { ...m, isCloud: true } : m));
+            void savePersistedBgModels(updated);
+            return updated;
+          });
+        } catch {
+          // Mantém salvo no IndexedDB local para tentar novamente depois
+        }
+      }
+      if (showFeedback && syncedCount > 0) {
+        toast.success(`${syncedCount} pano(s) de fundo sincronizado(s) com o banco!`);
+      }
+    } finally {
+      syncingPendingBgRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen || isFirestoreWriteQuotaExhausted()) return;
+    const hasPending = savedBgModels.some((m) => !m.isCloud);
+    if (!hasPending) return;
+    const timer = window.setTimeout(() => {
+      void syncPendingBgModelsToCloud(false);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, savedBgModels.length]);
+
   const handleSelectBgModel = (model: CustomBgModel) => {
+    initialBgAppliedRef.current = true;
     setCustomBgImageUrl(model.url);
     setActiveBgModelId(model.id);
     setBgType("custom_img");
-    toast.success(`Fundo "${model.name}" aplicado em ${DOC_TYPE_LABELS[docType]}!`);
+    setBgImageFit(model.fit || (bgImageFit === "contain" ? "cover" : bgImageFit));
+    setCustomBgScale(model.fit === "contain" ? 90 : 100);
+    setCustomBgOpacity(typeof model.opacity === "number" && model.opacity > 0.35 ? model.opacity : 1);
+    if (model.colorMode) setCustomBgColorMode(model.colorMode);
+    if (model.colorHex) setCustomBgColorHex(model.colorHex);
+    toast.success(`Fundo "${model.name}" aplicado em destaque para ${DOC_TYPE_LABELS[docType]}!`);
+  };
+
+  const handleSetDefaultBgForCurrentModel = async (model: CustomBgModel, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const isCurrentlyDefault = Boolean(model.defaultForModels?.includes(docType));
+
+    const nextDefaults = isCurrentlyDefault
+      ? (model.defaultForModels || []).filter((t) => t !== docType)
+      : Array.from(new Set([...(model.defaultForModels || []), docType]));
+    const nextAssigned = Array.from(new Set([...(model.assignedModels || []), docType]));
+
+    // Atualiza imediatamente no estado local e IndexedDB + localStorage
+    setSavedBgModels((prev) => {
+      const updated = prev.map((m) => {
+        if (m.id === model.id) {
+          return { ...m, defaultForModels: nextDefaults, assignedModels: nextAssigned };
+        }
+        if (!isCurrentlyDefault) {
+          return {
+            ...m,
+            defaultForModels: (m.defaultForModels || []).filter((d) => d !== docType),
+          };
+        }
+        return m;
+      });
+      void savePersistedBgModels(updated);
+      return updated;
+    });
+
+    if (!isCurrentlyDefault) {
+      handleSelectBgModel(model);
+      toast.success(`"${model.name}" definido como fundo automático de ${DOC_TYPE_LABELS[docType]}!`);
+    } else {
+      toast.info(`"${model.name}" removido como padrão de ${DOC_TYPE_LABELS[docType]}.`);
+    }
+
+    if (!isFirestoreWriteQuotaExhausted()) {
+      try {
+        if (!isCurrentlyDefault) {
+          const others = savedBgModels.filter(
+            (m) => m.isCloud && m.id !== model.id && m.defaultForModels?.includes(docType)
+          );
+          await Promise.all(
+            others.map((o) =>
+              withFirestoreTimeout(
+                updateDoc(doc(db, "certificate_backgrounds", o.id), {
+                  defaultForModels: (o.defaultForModels || []).filter((d) => d !== docType),
+                }),
+                2000
+              ).catch(() => undefined)
+            )
+          );
+        }
+        const upsertPayload = stripUndefinedDeep({
+          name: model.name,
+          url: model.url,
+          defaultForModels: nextDefaults,
+          assignedModels: nextAssigned,
+          fit: model.fit || "cover",
+          opacity: model.opacity ?? 0.25,
+          colorMode: model.colorMode || "original",
+          colorHex: model.colorHex || "#92400E",
+          branchId: model.branchId || currentBranch || "sede",
+          createdAt: model.createdAt || new Date().toISOString(),
+          createdBy: model.createdBy || auth.currentUser?.email || "secretaria",
+        });
+        await withFirestoreTimeout(
+          setDoc(doc(db, "certificate_backgrounds", model.id), upsertPayload, { merge: true }),
+          2500
+        );
+        if (!model.isCloud) {
+          setSavedBgModels((prev) => {
+            const updated = prev.map((m) => (m.id === model.id ? { ...m, isCloud: true } : m));
+            void savePersistedBgModels(updated);
+            return updated;
+          });
+        }
+      } catch (err) {
+        logFirestoreError(err, OperationType.UPDATE, `certificate_backgrounds/${model.id}`);
+      }
+    }
   };
 
   const handleSelectTextureBg = (textureBg: Exclude<CertificateStyleSnapshot["bgType"], "custom_img">) => {
+    initialBgAppliedRef.current = true;
     setBgType(textureBg);
+    setCustomBgImageUrl("");
+    setActiveBgModelId(null);
     setCustomBgByType((prev) => {
       if (!prev[docType]) return prev;
       const next = { ...prev };
       delete next[docType];
-      try {
-        localStorage.setItem("church_certificate_bg_by_type", JSON.stringify(next));
-      } catch {}
+      void savePersistedBgByType(next);
       return next;
     });
   };
@@ -1029,9 +1663,8 @@ export function CertificadosCartasOficiaisModal({
       toast.error("Faça upload ou selecione uma imagem de fundo primeiro.");
       return;
     }
-    const allTypes: DocType[] = ["batismo", "apresentacao", "membrasia", "consagracao", "casamento", "curso"];
     const next: Partial<Record<DocType, PerModelBgConfig>> = {};
-    allTypes.forEach((t) => {
+    ALL_DOC_TYPES.forEach((t) => {
       next[t] = {
         url: customBgImageUrl,
         modelId: activeBgModelId || undefined,
@@ -1043,23 +1676,31 @@ export function CertificadosCartasOficiaisModal({
       };
     });
     setCustomBgByType(next);
-    try {
-      localStorage.setItem("church_certificate_bg_by_type", JSON.stringify(next));
-    } catch {}
+    void savePersistedBgByType(next);
     toast.success("Imagem de fundo aplicada a todos os 6 modelos de certificado!");
   };
 
-  const handleDeleteBgModel = (id: string, e: React.MouseEvent) => {
+  const handleDeleteBgModel = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const updated = savedBgModels.filter(m => m.id !== id);
+    const target = savedBgModels.find((m) => m.id === id);
+    deletedBgIdsRef.current.add(id);
+    void addDeletedBgId(id);
+
+    const updated = savedBgModels.filter((m) => m.id !== id);
     setSavedBgModels(updated);
     if (activeBgModelId === id) {
       setActiveBgModelId(null);
     }
-    try {
-      localStorage.setItem("church_certificate_bg_models", JSON.stringify(updated));
-    } catch {}
-    toast.success("Modelo de fundo removido.");
+    void savePersistedBgModels(updated);
+    toast.success("Pano de fundo removido do acervo.");
+
+    if (target?.isCloud) {
+      try {
+        await withFirestoreTimeout(deleteDoc(doc(db, "certificate_backgrounds", id)), 2500);
+      } catch (err) {
+        logFirestoreError(err, OperationType.DELETE, `certificate_backgrounds/${id}`);
+      }
+    }
   };
 
   // Snapshot completo de fontes, cores, fundo, bordas e selo
@@ -1094,6 +1735,8 @@ export function CertificadosCartasOficiaisModal({
     headerLogoSize,
     headerLogoColorMode,
     headerLogoColorHex,
+    removeLogoBg,
+    logoBgTolerance,
     borderPattern,
     sealType,
     showWatermark,
@@ -1120,14 +1763,16 @@ export function CertificadosCartasOficiaisModal({
     setColorBody(style.colorBody || "#1F2937");
     setColorAccentBorder(style.colorAccentBorder || "#D97706");
     setTextEffect(style.textEffect || "shadow");
-    setBgImageFit(style.bgImageFit || "contain");
-    setCustomBgScale(style.customBgScale ?? 85);
-    setCustomBgOpacity(style.customBgOpacity ?? 0.22);
+    setBgImageFit(style.bgImageFit || "cover");
+    setCustomBgScale(style.customBgScale ?? 100);
+    setCustomBgOpacity(style.customBgOpacity ?? 0.25);
     setCustomBgColorMode(style.customBgColorMode || "original");
     setCustomBgColorHex(style.customBgColorHex || "#92400E");
     setHeaderLogoSize(style.headerLogoSize ?? 60);
     setHeaderLogoColorMode(style.headerLogoColorMode || "original");
     setHeaderLogoColorHex(style.headerLogoColorHex || "#92400E");
+    setRemoveLogoBg(style.removeLogoBg ?? false);
+    setLogoBgTolerance(style.logoBgTolerance ?? 30);
     setBorderPattern(style.borderPattern || "gold_double");
     setSealType(style.sealType || "none");
     setShowWatermark(style.showWatermark ?? true);
@@ -1538,109 +2183,46 @@ export function CertificadosCartasOficiaisModal({
   const churchName = churchHeaderName || "IGREJA EVANGÉLICA PENTECOSTAL O BRASIL PARA CRISTO";
   const logoUrl = customHeaderLogoUrl || getRegisteredChurchLogo(currentBranch) || leadership.church.logoUrl || null;
 
+  useEffect(() => {
+    if (!isOpen || !removeLogoBg || !logoUrl) {
+      setProcessedLogoUrl(null);
+      return;
+    }
+    let active = true;
+    removeWhiteBgFromLogoUrl(logoUrl, logoBgTolerance).then((cleanUrl) => {
+      if (active) setProcessedLogoUrl(cleanUrl);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, removeLogoBg, logoUrl, logoBgTolerance]);
+
+  const effectiveLogoUrl = removeLogoBg && processedLogoUrl ? processedLogoUrl : logoUrl;
+
   const effectiveFilenameCandidate =
     docType === "casamento" && spouseName.trim()
       ? `${candidateName}_e_${spouseName}`
       : candidateName;
 
-  // Print Document A4 Paisagem (297 x 210 mm) - Resolução e enquadramento exatos
-  const handlePrint = async () => {
-    const toastId = toast.loading("Preparando impressão em A4 Paisagem (297 × 210 mm)...");
-    try {
-      const el = document.getElementById("certificado-print-container");
-      if (!el) {
-        toast.error("Certificado não encontrado para impressão.", { id: toastId });
-        return;
-      }
-
-      // Gera imagem nítida com alta densidade de pixels sem sofrer corte da escala de preview
-      const dataUrl = await captureCertificatePng(el, 2.5);
-
-      // Cria iframe oculto isolado com estilização paisagem estrita
-      const iframeId = "__certificate_isolated_print_frame__";
-      let iframe = document.getElementById(iframeId) as HTMLIFrameElement | null;
-      if (iframe) iframe.remove();
-
-      iframe = document.createElement("iframe");
-      iframe.id = iframeId;
-      iframe.setAttribute(
-        "style",
-        "position:fixed; top:-9999px; left:-9999px; width:297mm; height:210mm; border:0; opacity:0; pointer-events:none;"
-      );
-      document.body.appendChild(iframe);
-
-      const iDoc = iframe.contentDocument || iframe.contentWindow?.document;
-      if (!iDoc) {
-        throw new Error("Contexto de impressão não disponível.");
-      }
-
-      const titleCandidate = docType === "casamento" && spouseName.trim() ? `${candidateName} & ${spouseName}` : candidateName;
-
-      iDoc.open();
-      iDoc.write(`
-        <!DOCTYPE html>
-        <html>
-          <head>
-            <meta charset="utf-8">
-            <title>${customTitle} - ${titleCandidate}</title>
-            <style>
-              @page {
-                size: A4 landscape;
-                margin: 0mm !important;
-              }
-              html, body {
-                margin: 0 !important;
-                padding: 0 !important;
-                width: 297mm !important;
-                height: 210mm !important;
-                background: #ffffff !important;
-                display: flex !important;
-                align-items: center !important;
-                justify-content: center !important;
-                overflow: hidden !important;
-                -webkit-print-color-adjust: exact !important;
-                print-color-adjust: exact !important;
-              }
-              img {
-                width: 297mm !important;
-                height: 210mm !important;
-                object-fit: contain !important;
-                display: block !important;
-              }
-            </style>
-          </head>
-          <body>
-            <img id="cert-img-node" src="${dataUrl}" alt="Certificado" />
-          </body>
-        </html>
-      `);
-      iDoc.close();
-
-      void recordCertificateHistory("print");
-
-      const imgNode = iDoc.getElementById("cert-img-node") as HTMLImageElement;
-      const doPrint = () => {
-        try {
-          iframe?.contentWindow?.focus();
-          iframe?.contentWindow?.print();
-          toast.success("Diálogo de impressão aberto!", { id: toastId });
-        } catch (printErr) {
-          console.warn("Direct iframe print blocked by sandbox:", printErr);
-          handleDownloadPdf();
-          toast.info("Impressão direta bloqueada. Baixando PDF A4 Paisagem oficial...", { id: toastId });
-        }
-      };
-
-      if (imgNode.complete) {
-        setTimeout(doPrint, 200);
-      } else {
-        imgNode.onload = () => setTimeout(doPrint, 200);
-      }
-    } catch (err) {
-      console.error("Erro na impressão:", err);
-      handleDownloadPdf();
-      toast.info("Baixando PDF A4 Paisagem de alta definição...", { id: toastId });
+  // Print Document A4 Paisagem (297 x 210 mm) - Disparo síncrono na impressora com fallback A4 Paisagem em PDF
+  const handlePrint = () => {
+    const el = document.getElementById("certificado-print-container");
+    if (!el) {
+      toast.error("Certificado não encontrado para impressão.");
+      return;
     }
+
+    const titleCandidate =
+      docType === "casamento" && spouseName.trim()
+        ? `${candidateName} & ${spouseName}`
+        : candidateName || "Certificado";
+
+    void recordCertificateHistory("print");
+    printDocument({
+      targetElementId: "certificado-print-container",
+      title: `${customTitle} - ${titleCandidate}`,
+      orientation: "landscape",
+    });
   };
 
   // Download PDF A4 Paisagem (297 x 210 mm)
@@ -1763,7 +2345,11 @@ export function CertificadosCartasOficiaisModal({
                   { id: "casamento", label: "Casamento", icon: Heart },
                   { id: "curso", label: "Curso / Disc.", icon: GraduationCap },
                 ].map((item) => {
-                  const hasModelBg = Boolean(customBgByType[item.id as DocType]?.url);
+                  const hasModelBg = Boolean(
+                    savedBgModels.some(
+                      (m) => m.defaultForModels?.includes(item.id as DocType) || m.assignedModels?.includes(item.id as DocType)
+                    ) || customBgByType[item.id as DocType]?.url
+                  );
                   return (
                     <button
                       key={item.id}
@@ -1789,6 +2375,16 @@ export function CertificadosCartasOficiaisModal({
                 })}
               </div>
             </div>
+
+            {/* Input global para permitir adicionar 1 ou vários fundos de qualquer aba */}
+            <input
+              type="file"
+              ref={fileInputRef}
+              accept="image/*"
+              multiple
+              onChange={handleImageUpload}
+              className="hidden"
+            />
 
             {/* ABAS ORGANIZADAS DE EDICÃO COMPLETA */}
             <Tabs value={activeLeftTab} onValueChange={setActiveLeftTab} className="w-full">
@@ -2639,89 +3235,230 @@ export function CertificadosCartasOficiaisModal({
                 </div>
               </TabsContent>
 
-              {/* TAB 3: FUNDO, UPLOAD DE MODELOS, BORDAS & SELOS */}
+              {/* TAB 3: BANCO DE PANOS DE FUNDO, LOGO, TEXTURAS, BORDAS & SELOS */}
               <TabsContent value="estilo" className="space-y-3 pt-2">
-                {/* Upload e Galeria de Modelos de Fundo (Disponível para todos os 6 modelos) */}
+                {/* Banco de Panos de Fundo Organizado por Modelo (Salvo na Nuvem / Firestore) */}
                 <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2.5">
                   <div className="flex items-center justify-between border-b pb-1 gap-1">
                     <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                      <Upload className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                      <span className="truncate">Upload de Imagem ({DOC_TYPE_LABELS[docType]}):</span>
+                      <Database className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span className="truncate">Banco de Panos de Fundo</span>
                     </Label>
-                    <Badge variant="outline" className="text-[9px] bg-amber-50 text-amber-900 border-amber-300 font-bold shrink-0">
-                      JPG, PNG, WEBP
-                    </Badge>
+                    {savedBgModels.some((m) => !m.isCloud) ? (
+                      <button
+                        type="button"
+                        onClick={() => void syncPendingBgModelsToCloud(true)}
+                        className="text-[9px] px-2 py-0.5 rounded-full border bg-amber-50 text-amber-800 border-amber-300 font-bold shrink-0 hover:bg-amber-100"
+                        title="Clique para enviar os fundos salvos localmente para o banco na nuvem"
+                      >
+                        Gravado ({savedBgModels.filter((m) => !m.isCloud).length} local) • Sincronizar
+                      </button>
+                    ) : (
+                      <Badge variant="outline" className="text-[9px] bg-emerald-50 text-emerald-800 border-emerald-300 font-bold shrink-0">
+                        Salvo no Banco
+                      </Badge>
+                    )}
                   </div>
 
-                  <input
-                    type="file"
-                    ref={fileInputRef}
-                    accept="image/*"
-                    onChange={handleImageUpload}
-                    className="hidden"
-                  />
+                  <div className="space-y-2 rounded-lg bg-slate-50 dark:bg-slate-900/70 p-2.5 border">
+                    <div className="space-y-1">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">Nome do Pano de Fundo:</Label>
+                      <Input
+                        value={bgUploadName}
+                        onChange={(e) => setBgUploadName(e.target.value)}
+                        placeholder={`Ex: Fundo ${DOC_TYPE_LABELS[docType]}`}
+                        className="h-7 text-xs bg-white dark:bg-slate-800"
+                      />
+                    </div>
 
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="w-full h-9 text-xs font-bold border-dashed border-amber-500 hover:bg-amber-50 dark:hover:bg-slate-800 text-amber-900 dark:text-amber-200 flex items-center justify-center gap-2"
-                  >
-                    <Upload className="w-4 h-4 text-amber-600" />
-                    Fazer Upload de Fundo para {DOC_TYPE_LABELS[docType]}
-                  </Button>
-                  <p className="text-[10px] text-muted-foreground">
-                    Cada modelo (Batismo, Apresentação, Membrasia, Consagração, Casamento e Curso) memoriza sua própria imagem de fundo ou pode compartilhar a mesma galeria.
-                  </p>
-
-                  {/* Galeria de Modelos Salvos */}
-                  {savedBgModels.length > 0 && (
-                    <div className="space-y-1.5 pt-1">
-                      <Label className="text-[10px] text-muted-foreground font-semibold">Galeria de Modelos de Fundo Salvos:</Label>
-                      <div className="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto p-1 border rounded-lg bg-slate-50 dark:bg-slate-900">
-                        {savedBgModels.map((model) => (
-                          <div
-                            key={model.id}
-                            onClick={() => handleSelectBgModel(model)}
-                            className={`p-1.5 rounded-lg border cursor-pointer relative group transition-all flex flex-col items-center text-center ${
-                              bgType === "custom_img" && customBgImageUrl === model.url
-                                ? "bg-amber-500/15 border-amber-500 ring-2 ring-amber-500"
-                                : "bg-white dark:bg-slate-800 hover:border-amber-400"
-                            }`}
-                          >
-                            <img src={model.url} alt={model.name} className="h-12 w-full object-cover rounded border mb-1" />
-                            <span className="text-[10px] font-bold truncate w-full">{model.name}</span>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">Vincular aos Modelos:</Label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBgTargetModels(
+                              bgTargetModels.length === ALL_DOC_TYPES.length ? [docType] : [...ALL_DOC_TYPES]
+                            )
+                          }
+                          className="text-[9.5px] font-bold text-amber-700 hover:underline"
+                        >
+                          {bgTargetModels.length === ALL_DOC_TYPES.length ? "Só atual" : "Todos"}
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {ALL_DOC_TYPES.map((t) => {
+                          const selected = bgTargetModels.includes(t);
+                          return (
                             <button
+                              key={t}
                               type="button"
-                              onClick={(e) => handleDeleteBgModel(model.id, e)}
-                              className="absolute top-1 right-1 p-1 bg-red-600 text-white rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
-                              title="Excluir modelo"
+                              onClick={() =>
+                                setBgTargetModels((prev) =>
+                                  prev.includes(t)
+                                    ? prev.length > 1
+                                      ? prev.filter((x) => x !== t)
+                                      : prev
+                                    : [...prev, t]
+                                )
+                              }
+                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold border transition-colors ${
+                                selected
+                                  ? "bg-amber-600 text-white border-amber-700"
+                                  : "bg-white dark:bg-slate-800 hover:bg-muted text-slate-600 dark:text-slate-300"
+                              }`}
                             >
-                              <Trash2 className="w-3 h-3" />
+                              {DOC_TYPE_LABELS[t].split(" ")[0]}
                             </button>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
-                  )}
+
+                    <div className="flex items-center justify-between pt-0.5">
+                      <span className="text-[10px] font-semibold text-slate-700 dark:text-slate-300">
+                        Carregar automaticamente ao abrir o modelo
+                      </span>
+                      <Switch checked={bgSetAsDefault} onCheckedChange={setBgSetAsDefault} />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={bgSaving}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="w-full h-8 text-xs font-bold border-dashed border-amber-500 hover:bg-amber-50 dark:hover:bg-slate-800 text-amber-900 dark:text-amber-200 flex items-center justify-center gap-2"
+                      >
+                        {bgSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" /> : <Upload className="w-3.5 h-3.5 text-amber-600" />}
+                        {bgSaving ? (bgUploadStatus || "Salvando no banco...") : "Adicionar 1 ou Vários Panos de Fundo"}
+                      </Button>
+                      <p className="text-[9.5px] text-muted-foreground text-center leading-tight">
+                        Você pode selecionar várias imagens de uma vez no seletor de arquivos para montar sua biblioteca.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Galeria Organizada do Banco de Fundos */}
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">
+                        Acervo Salvo ({savedBgModels.length}):
+                      </Label>
+                      <div className="flex items-center gap-1 bg-muted p-0.5 rounded-md border text-[9.5px]">
+                        <button
+                          type="button"
+                          onClick={() => setBgGalleryFilter("current")}
+                          className={`px-1.5 py-0.5 rounded font-bold ${
+                            bgGalleryFilter === "current" ? "bg-amber-600 text-white" : "text-muted-foreground"
+                          }`}
+                        >
+                          Deste Modelo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBgGalleryFilter("all")}
+                          className={`px-1.5 py-0.5 rounded font-bold ${
+                            bgGalleryFilter === "all" ? "bg-amber-600 text-white" : "text-muted-foreground"
+                          }`}
+                        >
+                          Todos
+                        </button>
+                      </div>
+                    </div>
+
+                    {(() => {
+                      const visibleBgs =
+                        bgGalleryFilter === "all"
+                          ? savedBgModels
+                          : savedBgModels.filter(
+                              (m) =>
+                                !m.assignedModels ||
+                                m.assignedModels.length === 0 ||
+                                m.assignedModels.includes(docType) ||
+                                m.defaultForModels?.includes(docType)
+                            );
+
+                      if (visibleBgs.length === 0) {
+                        return (
+                          <p className="text-[10px] text-muted-foreground text-center py-2.5 border rounded-lg bg-slate-50/70 dark:bg-slate-900/40">
+                            Nenhum pano de fundo salvo para {DOC_TYPE_LABELS[docType]}. Envie acima ou alterne para &quot;Todos&quot;.
+                          </p>
+                        );
+                      }
+
+                      return (
+                        <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1 border rounded-lg bg-slate-50 dark:bg-slate-900">
+                          {visibleBgs.map((model) => {
+                            const isDefaultForCurrent = Boolean(model.defaultForModels?.includes(docType));
+                            const isActivePreview = bgType === "custom_img" && customBgImageUrl === model.url;
+                            return (
+                              <div
+                                key={model.id}
+                                onClick={() => handleSelectBgModel(model)}
+                                className={`p-1.5 rounded-lg border cursor-pointer relative group transition-all flex flex-col text-left ${
+                                  isActivePreview
+                                    ? "bg-amber-500/15 border-amber-500 ring-2 ring-amber-500"
+                                    : "bg-white dark:bg-slate-800 hover:border-amber-400"
+                                }`}
+                              >
+                                <img src={model.url} alt={model.name} className="h-12 w-full object-cover rounded border mb-1" />
+                                <span className="text-[10px] font-bold truncate w-full">{model.name}</span>
+                                <div className="flex items-center justify-between gap-1 mt-1">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleSetDefaultBgForCurrentModel(model, e)}
+                                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[8.5px] font-bold border ${
+                                      isDefaultForCurrent
+                                        ? "bg-amber-500 text-white border-amber-600"
+                                        : "bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-amber-100"
+                                    }`}
+                                    title={`Usar como padrão automático em ${DOC_TYPE_LABELS[docType]}`}
+                                  >
+                                    <Star className={`w-2.5 h-2.5 ${isDefaultForCurrent ? "fill-white" : ""}`} />
+                                    {isDefaultForCurrent ? "Padrão" : "Fixar"}
+                                  </button>
+                                  <span className="text-[8.5px] text-muted-foreground truncate">
+                                    {(model.assignedModels?.length || 0) > 1
+                                      ? `${model.assignedModels?.length} mod.`
+                                      : model.assignedModels?.[0]
+                                        ? DOC_TYPE_LABELS[model.assignedModels[0]].split(" ")[0]
+                                        : "Livre"}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleDeleteBgModel(model.id, e)}
+                                  className="absolute top-1 right-1 p-1 bg-red-600 text-white rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
+                                  title="Excluir pano de fundo"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </div>
 
                   {/* Ajuste de Enquadramento, Tamanho, Opacidade e Coloração da Imagem Carregada */}
                   {bgType === "custom_img" && (
                     <div className="space-y-2.5 pt-2 border-t">
                       <div className="space-y-1">
-                        <Label className="text-[10px] text-muted-foreground font-semibold">Ajuste de Enquadramento:</Label>
+                        <Label className="text-[10px] text-muted-foreground font-semibold">Ajuste de Enquadramento no Certificado:</Label>
                         <div className="grid grid-cols-3 gap-1">
                           {[
-                            { id: "contain", label: "Centralizado (Proporção)" },
-                            { id: "cover", label: "Preencher (Cover)" },
-                            { id: "fill", label: "Esticar 100%" }
+                            { id: "cover", label: "Adaptar 100% (Cobrir)" },
+                            { id: "fill", label: "Esticar 100% (Folha Toda)" },
+                            { id: "contain", label: "Centralizado (Escala)" }
                           ].map((fit) => (
                             <button
                               key={fit.id}
                               type="button"
                               onClick={() => setBgImageFit(fit.id as any)}
-                              className={`py-1 px-1 rounded text-[9.5px] font-bold border ${
+                              className={`py-1 px-1 rounded text-[9.5px] font-bold border leading-tight ${
                                 bgImageFit === fit.id ? "bg-amber-600 text-white border-amber-700" : "bg-background hover:bg-muted"
                               }`}
                             >
@@ -2734,27 +3471,39 @@ export function CertificadosCartasOficiaisModal({
                       <div className="grid grid-cols-2 gap-2">
                         <div className="space-y-1">
                           <div className="flex justify-between text-[10px] font-semibold text-muted-foreground">
-                            <span>Tamanho do Logo/Fundo:</span>
-                            <span>{customBgScale}%</span>
+                            <span>{bgImageFit === "contain" ? "Tamanho do Fundo:" : "Área Ocupada:"}</span>
+                            <span>{bgImageFit === "contain" ? `${customBgScale}%` : "100% Folha"}</span>
                           </div>
                           <input
                             type="range"
                             min="20"
                             max="160"
                             step="5"
-                            value={customBgScale}
+                            disabled={bgImageFit !== "contain"}
+                            value={bgImageFit === "contain" ? customBgScale : 100}
                             onChange={(e) => setCustomBgScale(Number(e.target.value))}
-                            className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                            className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer disabled:opacity-50"
                           />
                         </div>
                         <div className="space-y-1">
-                          <div className="flex justify-between text-[10px] font-semibold text-muted-foreground">
-                            <span>Opacidade:</span>
-                            <span>{Math.round(customBgOpacity * 100)}%</span>
+                          <div className="flex justify-between items-center text-[10px] font-semibold text-muted-foreground">
+                            <span>Destaque / Opacidade:</span>
+                            <div className="flex items-center gap-1.5">
+                              {customBgOpacity < 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCustomBgOpacity(1)}
+                                  className="text-[9px] font-bold text-amber-700 hover:underline"
+                                >
+                                  100%
+                                </button>
+                              )}
+                              <span>{Math.round(customBgOpacity * 100)}%</span>
+                            </div>
                           </div>
                           <input
                             type="range"
-                            min="0.05"
+                            min="0.15"
                             max="1"
                             step="0.05"
                             value={customBgOpacity}
@@ -2808,26 +3557,38 @@ export function CertificadosCartasOficiaisModal({
                         )}
                       </div>
 
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        onClick={handleApplyBgToAllModels}
-                        className="w-full h-7 text-[10.5px] font-bold"
-                      >
-                        <Layers className="w-3 h-3 mr-1.5 text-amber-600" />
-                        Aplicar esta imagem em todos os 6 modelos
-                      </Button>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={handleApplyBgToAllModels}
+                          className="w-full h-7 text-[10px] font-bold px-2"
+                        >
+                          <Layers className="w-3 h-3 mr-1 text-amber-600 shrink-0" />
+                          <span className="truncate">Aplicar em todos</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleSelectTextureBg("pergaminho")}
+                          className="w-full h-7 text-[10px] font-bold px-2 text-red-700 hover:bg-red-50"
+                        >
+                          <Eraser className="w-3 h-3 mr-1 shrink-0" />
+                          <span className="truncate">Limpar deste modelo</span>
+                        </Button>
+                      </div>
                     </div>
                   )}
                 </div>
 
-                {/* Controle de Tamanho, Upload e Coloração do Logo da Igreja */}
+                {/* Controle de Tamanho, Upload, Remoção de Fundo Branco e Coloração do Logo da Igreja */}
                 <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2.5">
                   <div className="flex items-center justify-between border-b pb-1">
                     <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                       <ImageIcon className="w-3.5 h-3.5 text-amber-600" />
-                      Logo do Cabeçalho (Tamanho & Coloração):
+                      Logo da Igreja (Cabeçalho & Marca d&apos;Água):
                     </Label>
                     {customHeaderLogoUrl && (
                       <button
@@ -2857,6 +3618,34 @@ export function CertificadosCartasOficiaisModal({
                     <Upload className="w-3.5 h-3.5 mr-1.5 text-amber-600" />
                     Fazer Upload de Logo para o Cabeçalho
                   </Button>
+
+                  {/* Remover fundo branco da logo (Anexo 1) */}
+                  <div className="rounded-lg border bg-amber-50/50 dark:bg-slate-900/60 p-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <Eraser className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        Remover fundo branco da logo
+                      </span>
+                      <Switch checked={removeLogoBg} onCheckedChange={setRemoveLogoBg} />
+                    </div>
+                    {removeLogoBg && (
+                      <div className="space-y-1 pt-0.5">
+                        <div className="flex justify-between text-[9.5px] font-semibold text-muted-foreground">
+                          <span>Sensibilidade de remoção:</span>
+                          <span>{logoBgTolerance}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="10"
+                          max="65"
+                          step="2"
+                          value={logoBgTolerance}
+                          onChange={(e) => setLogoBgTolerance(Number(e.target.value))}
+                          className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                        />
+                      </div>
+                    )}
+                  </div>
 
                   <div className="space-y-1">
                     <div className="flex justify-between text-[10px] font-semibold text-muted-foreground">
@@ -2901,7 +3690,7 @@ export function CertificadosCartasOficiaisModal({
                         </button>
                       ))}
                     </div>
-                        {headerLogoColorMode === "custom" && (
+                    {headerLogoColorMode === "custom" && (
                       <div className="flex items-center gap-2 pt-1">
                         <input
                           type="color"
@@ -2953,24 +3742,42 @@ export function CertificadosCartasOficiaisModal({
                 </div>
 
                 {/* Molduras e Bordas Ornamentais */}
-                <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2">
-                  <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 border-b pb-1">
-                    <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
-                    Estilo de Borda Ornamental:
-                  </Label>
+                <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2.5">
+                  <div className="flex items-center justify-between border-b pb-1.5">
+                    <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
+                      Colocar Borda no Certificado:
+                    </Label>
+                    <Switch
+                      checked={borderPattern !== "none"}
+                      onCheckedChange={handleToggleBorder}
+                    />
+                  </div>
 
-                  <Select value={borderPattern} onValueChange={(v: any) => setBorderPattern(v)}>
-                    <SelectTrigger className="h-8 text-xs font-semibold">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="gold_double">🥇 Borda Dupla Solene com Filigrana</SelectItem>
-                      <SelectItem value="filigrana_royal">👑 Filigrana Royal Trabalhada</SelectItem>
-                      <SelectItem value="moldura_tripla">🛡️ Moldura Tripla Acadêmica</SelectItem>
-                      <SelectItem value="minimalista">✏️ Borda Fina Minimalista</SelectItem>
-                      <SelectItem value="none">🚫 Sem Borda Externa</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  {borderPattern !== "none" ? (
+                    <Select
+                      value={borderPattern}
+                      onValueChange={(v: any) => {
+                        setBorderPattern(v);
+                        if (v !== "none") setLastBorderPattern(v);
+                      }}
+                    >
+                      <SelectTrigger className="h-8 text-xs font-semibold">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="gold_double">🥇 Borda Dupla Solene com Filigrana</SelectItem>
+                        <SelectItem value="filigrana_royal">👑 Filigrana Royal Trabalhada</SelectItem>
+                        <SelectItem value="moldura_tripla">🛡️ Moldura Tripla Acadêmica</SelectItem>
+                        <SelectItem value="minimalista">✏️ Borda Fina Minimalista</SelectItem>
+                        <SelectItem value="none">🚫 Sem Borda Externa</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <p className="text-[10px] text-muted-foreground italic">
+                      Borda desativada. Ideal quando o pano de fundo enviado já possui moldura própria.
+                    </p>
+                  )}
                 </div>
 
                 {/* Selo / Fita Decorativa Opcional */}
@@ -3394,7 +4201,18 @@ export function CertificadosCartasOficiaisModal({
                 Pré-visualização A4 (297 × 210 mm • {Math.round(previewScale * 100)}%)
               </span>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <label
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border bg-white dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer select-none shadow-2xs"
+                  title="Ativar ou remover borda ornamental do certificado"
+                >
+                  <span>Borda</span>
+                  <Switch
+                    checked={borderPattern !== "none"}
+                    onCheckedChange={handleToggleBorder}
+                    className="scale-75"
+                  />
+                </label>
                 <Button size="sm" onClick={handlePrint} className="h-8 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-xs">
                   <Printer className="w-3.5 h-3.5 mr-1" /> Imprimir A4
                 </Button>
@@ -3450,33 +4268,39 @@ export function CertificadosCartasOficiaisModal({
                       </defs>
                     </svg>
 
-                    {/* IMAGEM / LOGO DE FUNDO CARREGADO COM TAMANHO, OPACIDADE E COLORAÇÃO */}
+                    {/* IMAGEM / LOGO DE FUNDO CARREGADO À FRENTE DO PAPEL BASE PARA DESTAQUE NA IMPRESSÃO */}
                     {bgType === "custom_img" && customBgImageUrl && (
                       <div
-                        className="absolute inset-0 flex items-center justify-center pointer-events-none z-0 overflow-hidden"
-                        style={{ opacity: customBgOpacity }}
+                        className="absolute inset-0 flex items-center justify-center pointer-events-none z-[2] overflow-hidden"
+                        style={{
+                          opacity: customBgOpacity,
+                          WebkitPrintColorAdjust: "exact",
+                          printColorAdjust: "exact",
+                        }}
                       >
                         <img
                           src={customBgImageUrl}
                           alt="Modelo de Fundo Personalizado"
                           style={{
-                            width: bgImageFit === "fill" ? "100%" : `${customBgScale}%`,
-                            height: bgImageFit === "fill" ? "100%" : `${customBgScale}%`,
+                            width: bgImageFit === "contain" ? `${customBgScale}%` : "100%",
+                            height: bgImageFit === "contain" ? `${customBgScale}%` : "100%",
                             objectFit: bgImageFit === "fill" ? "fill" : bgImageFit === "cover" ? "cover" : "contain",
                             filter: resolveImageColorFilter(customBgColorMode, customBgFilterId),
+                            WebkitPrintColorAdjust: "exact",
+                            printColorAdjust: "exact",
                           }}
                         />
                       </div>
                     )}
 
                     {/* MARCA D'ÁGUA CENTRAL EM BRANDING SUAVE */}
-                    {showWatermark && logoUrl && (
+                    {showWatermark && effectiveLogoUrl && (
                       <div
-                        className="absolute inset-0 flex items-center justify-center pointer-events-none z-0"
+                        className="absolute inset-0 flex items-center justify-center pointer-events-none z-[3]"
                         style={{ opacity: watermarkOpacity }}
                       >
                         <img
-                          src={logoUrl}
+                          src={effectiveLogoUrl}
                           alt="Logo Marca d'Água"
                           style={{
                             width: `${Math.round(120 * (watermarkScale / 100))}mm`,
@@ -3488,27 +4312,41 @@ export function CertificadosCartasOficiaisModal({
                       </div>
                     )}
 
-                    {/* BORDAS ORNAMENTAIS DINÂMICAS (SEM LEGENDAS SUPERIORES/INFERIORES INDESEJADAS) */}
+                    {/* BORDAS ORNAMENTAIS OPCIONAIS */}
                     {borderPattern !== "none" && (
                       <>
                         <div
-                          className={`absolute inset-3 border-4 ${borderPattern === "gold_double" ? "border-double" : "border-solid"} rounded-lg pointer-events-none z-10 flex flex-col justify-between p-3`}
+                          className={`absolute inset-3 ${
+                            borderPattern === "minimalista"
+                              ? "border-2 border-solid"
+                              : borderPattern === "gold_double"
+                              ? "border-4 border-double"
+                              : "border-4 border-solid"
+                          } rounded-lg pointer-events-none z-10 flex flex-col justify-between p-3`}
                           style={{ borderColor: colorAccentBorder }}
                         >
-                          <div className="flex justify-between items-center text-xs font-mono font-bold" style={{ color: colorAccentBorder }}>
-                            <span>❖</span>
-                            <span>❖</span>
-                          </div>
-                          <div className="flex justify-between items-center text-xs font-mono font-bold" style={{ color: colorAccentBorder }}>
-                            <span>❖</span>
-                            <span>❖</span>
-                          </div>
+                          {borderPattern !== "minimalista" && (
+                            <>
+                              <div className="flex justify-between items-center text-xs font-mono font-bold" style={{ color: colorAccentBorder }}>
+                                <span>{borderPattern === "filigrana_royal" ? "♛" : "❖"}</span>
+                                <span>{borderPattern === "filigrana_royal" ? "♛" : "❖"}</span>
+                              </div>
+                              <div className="flex justify-between items-center text-xs font-mono font-bold" style={{ color: colorAccentBorder }}>
+                                <span>{borderPattern === "filigrana_royal" ? "♛" : "❖"}</span>
+                                <span>{borderPattern === "filigrana_royal" ? "♛" : "❖"}</span>
+                              </div>
+                            </>
+                          )}
                         </div>
 
-                        <div
-                          className="absolute inset-5 border border-dashed rounded-md pointer-events-none z-10"
-                          style={{ borderColor: `${colorAccentBorder}90` }}
-                        />
+                        {borderPattern !== "minimalista" && (
+                          <div
+                            className={`absolute inset-5 ${
+                              borderPattern === "moldura_tripla" ? "border-2 border-solid" : "border border-dashed"
+                            } rounded-md pointer-events-none z-10`}
+                            style={{ borderColor: `${colorAccentBorder}90` }}
+                          />
+                        )}
                       </>
                     )}
 
@@ -3539,10 +4377,10 @@ export function CertificadosCartasOficiaisModal({
                           if (headerLayout === "left_logo") {
                             return (
                               <div className="w-full max-w-4xl flex items-center justify-center gap-5 pb-2 border-b border-slate-300/80">
-                                {logoUrl ? (
+                                {effectiveLogoUrl ? (
                                   <div className="shrink-0 flex flex-col items-center justify-center">
                                     <img
-                                      src={logoUrl}
+                                      src={effectiveLogoUrl}
                                       alt="Logo da Igreja"
                                       style={{ height: `${headerLogoSize}px`, filter: logoFilter }}
                                       className="w-auto object-contain"
@@ -3587,10 +4425,10 @@ export function CertificadosCartasOficiaisModal({
 
                           return (
                             <div className="w-full flex flex-col items-center space-y-0.5 pb-2 border-b border-slate-300/80">
-                              {logoUrl && (
+                              {effectiveLogoUrl && (
                                 <div className="flex items-center justify-center mb-0.5">
                                   <img
-                                    src={logoUrl}
+                                    src={effectiveLogoUrl}
                                     alt="Logo da Igreja"
                                     style={{ height: `${headerLogoSize}px`, filter: logoFilter }}
                                     className="w-auto object-contain"

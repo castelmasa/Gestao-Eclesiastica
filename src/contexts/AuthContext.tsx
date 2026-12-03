@@ -11,7 +11,8 @@ import {
   signInAnonymously,
   updatePassword
 } from 'firebase/auth';
-import { doc, getDoc, setDoc, updateDoc, collection, addDoc, getDocs, query, where, limit, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, collection, addDoc, getDocs, query, where, limit, onSnapshot } from 'firebase/firestore';
+import { setDoc, updateDoc } from '@/lib/sandboxFirestore';
 import { enterDemoSandbox, exitDemoSandbox, isDemoSession } from '@/lib/demoSandbox';
 
 export interface UserPermissions {
@@ -281,9 +282,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 updates.status = 'active';
               }
             }
-
-            // Increment access count once per login session load
-            updates.accessCount = (data.accessCount || 0) + 1;
 
             if (Object.keys(updates).length > 0) {
               try {

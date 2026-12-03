@@ -24,6 +24,21 @@ export interface ErrorLogData {
 
 // In-memory cache to prevent flood of identical errors in short succession
 const recentErrorsCache = new Map<string, number>();
+let firestoreQuotaExhausted = false;
+
+function isQuotaOrNetworkBackoffError(errOrMsg: unknown): boolean {
+  const text =
+    typeof errOrMsg === "string"
+      ? errOrMsg
+      : ((errOrMsg as any)?.code || "") + " " + ((errOrMsg as any)?.message || String(errOrMsg || ""));
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("resource-exhausted") ||
+    lower.includes("quota exceeded") ||
+    lower.includes("quota limit exceeded") ||
+    lower.includes("maximum backoff delay")
+  );
+}
 
 export async function logCriticalError(options: {
   error?: Error | unknown;
@@ -80,6 +95,11 @@ export async function logCriticalError(options: {
       resolved: false,
     };
 
+    if (firestoreQuotaExhausted || isQuotaOrNetworkBackoffError(options.error) || isQuotaOrNetworkBackoffError(msg)) {
+      firestoreQuotaExhausted = true;
+      return null;
+    }
+
     console.error(`[ErrorLogger] Gravando exceção crítica no Firestore [${severity}]:`, payload);
 
     const docRef = await addDoc(collection(db, "error_logs"), payload);
@@ -93,6 +113,9 @@ export async function logCriticalError(options: {
 
     return docRef.id;
   } catch (loggingErr) {
+    if (isQuotaOrNetworkBackoffError(loggingErr)) {
+      firestoreQuotaExhausted = true;
+    }
     // Failsafe: avoid throw inside error logger
     console.error("[ErrorLogger] Falha ao persistir erro no Firestore:", loggingErr);
     return null;
@@ -142,8 +165,13 @@ export function initGlobalErrorHandlers() {
       reasonMsg.includes("aborted") ||
       reasonMsg.includes("ServiceWorker") ||
       reasonMsg.includes("sw.js") ||
-      reasonMsg.includes("The node to be removed is not a child of this node")
+      reasonMsg.includes("The node to be removed is not a child of this node") ||
+      isQuotaOrNetworkBackoffError(reason) ||
+      isQuotaOrNetworkBackoffError(reasonMsg)
     ) {
+      if (isQuotaOrNetworkBackoffError(reason) || isQuotaOrNetworkBackoffError(reasonMsg)) {
+        firestoreQuotaExhausted = true;
+      }
       return;
     }
 

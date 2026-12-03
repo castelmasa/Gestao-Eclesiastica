@@ -18,6 +18,7 @@ import {
   AlertCircle,
   Loader2,
   X,
+  Move,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -47,12 +48,13 @@ try {
 interface GeoCacheEntry {
   lat: number;
   lng: number;
-  precision: "exact" | "bairro" | "cidade";
+  precision: "exact" | "bairro" | "cidade" | "manual";
   displayName?: string;
   updatedAt: number;
 }
 
-const GEOCODE_CACHE_KEY = "obpc_geocode_cache_v1";
+// v2: invalidates caches anteriores que caíram no centro do bairro/cidade por abreviações (Dr., Av., nº)
+const GEOCODE_CACHE_KEY = "obpc_geocode_cache_v2";
 const DEFAULT_CENTER: [number, number] = [-21.2281, -50.8683]; // Valparaíso - SP
 
 function loadGeocodeCache(): Record<string, GeoCacheEntry> {
@@ -88,29 +90,379 @@ function hashOffset(seed: string): [number, number] {
     h1 = (h1 * 31 + seed.charCodeAt(i)) % 10000;
     h2 = (h2 * 37 + seed.charCodeAt(i)) % 10000;
   }
-  const latOffset = ((h1 / 10000) - 0.5) * 0.0014;
-  const lngOffset = ((h2 / 10000) - 0.5) * 0.0014;
+  const latOffset = (h1 / 10000 - 0.5) * 0.0014;
+  const lngOffset = (h2 / 10000 - 0.5) * 0.0014;
   return [latOffset, lngOffset];
 }
 
-async function queryNominatim(q: string): Promise<{ lat: number; lng: number; displayName: string } | null> {
-  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=br&q=${encodeURIComponent(q)}`;
-  const res = await fetch(url, {
-    headers: {
-      Accept: "application/json",
-    },
-  });
-  if (!res.ok) return null;
+function expandBrazilianStreet(rawStreet: string): {
+  fullStreet: string;
+  streetWithoutNumber: string;
+  houseNumber: string;
+} {
+  let text = rawStreet
+    .replace(/\b(n[º°o\.]?|num\.?|numero|número)\s*/gi, " ")
+    .replace(/\s*[-,]\s*(casa|apto?|ap|bloco|bl|sala|sl|fundos|lote|lt|quadra|qd).*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  let houseNumber = "";
+  const numMatch = text.match(/(?:,\s*|\s+)(\d{1,5}[a-zA-Z]?)$/);
+  if (numMatch) {
+    houseNumber = numMatch[1];
+    text = text.slice(0, numMatch.index).replace(/,\s*$/, "").trim();
+  }
+
+  const replacements: Array<[RegExp, string]> = [
+    [/^r\.?\s+/i, "Rua "],
+    [/^av\.?\s+/i, "Avenida "],
+    [/^(tv|trav)\.?\s+/i, "Travessa "],
+    [/^al\.?\s+/i, "Alameda "],
+    [/^(pc|pç|pca)\.?\s+/i, "Praça "],
+    [/^rod\.?\s+/i, "Rodovia "],
+    [/^estr\.?\s+/i, "Estrada "],
+    [/\bdr\.?(?=\s|$)/gi, "Doutor"],
+    [/\bdra\.?(?=\s|$)/gi, "Doutora"],
+    [/\bprof\.?(?=\s|$)/gi, "Professor"],
+    [/\bprofa\.?(?=\s|$)/gi, "Professora"],
+    [/\bpe\.?(?=\s|$)/gi, "Padre"],
+    [/\bpres\.?(?=\s|$)/gi, "Presidente"],
+    [/\bcel\.?(?=\s|$)/gi, "Coronel"],
+    [/\bver\.?(?=\s|$)/gi, "Vereador"],
+    [/\bten\.?(?=\s|$)/gi, "Tenente"],
+    [/\bcap\.?(?=\s|$)/gi, "Capitão"],
+    [/\bmal\.?(?=\s|$)/gi, "Marechal"],
+    [/\bgen\.?(?=\s|$)/gi, "General"],
+    [/\bmaj\.?(?=\s|$)/gi, "Major"],
+    [/\bdep\.?(?=\s|$)/gi, "Deputado"],
+    [/\bgov\.?(?=\s|$)/gi, "Governador"],
+    [/\bsen\.?(?=\s|$)/gi, "Senador"],
+    [/\balm\.?(?=\s|$)/gi, "Almirante"],
+    [/\bbrig\.?(?=\s|$)/gi, "Brigadeiro"],
+    [/\bn\.?\s*sra\.?(?=\s|$)/gi, "Nossa Senhora"],
+    [/\bsta\.?(?=\s|$)/gi, "Santa"],
+    [/\bsto\.?(?=\s|$)/gi, "Santo"],
+    [/\bjd\.?(?=\s|$)/gi, "Jardim"],
+    [/\bpq\.?(?=\s|$)/gi, "Parque"],
+    [/\bvl\.?(?=\s|$)/gi, "Vila"],
+  ];
+
+  let streetWithoutNumber = text;
+  for (const [pattern, replacement] of replacements) {
+    streetWithoutNumber = streetWithoutNumber.replace(pattern, replacement);
+  }
+  streetWithoutNumber = streetWithoutNumber.replace(/\s+/g, " ").trim();
+
+  const fullStreet = houseNumber
+    ? `${streetWithoutNumber}, ${houseNumber}`
+    : streetWithoutNumber;
+
+  return { fullStreet, streetWithoutNumber, houseNumber };
+}
+
+interface CepResolution {
+  street?: string;
+  neighborhood?: string;
+  city?: string;
+  state?: string;
+  lat?: number;
+  lng?: number;
+}
+
+async function resolveBrazilianCep(rawCep: string): Promise<CepResolution | null> {
+  const digits = rawCep.replace(/\D/g, "");
+  if (digits.length !== 8) return null;
+
+  try {
+    const res = await fetch(`https://brasilapi.com.br/api/cep/v2/${digits}`);
+    if (res.ok) {
+      const data = await res.json();
+      const latVal = Number(data?.location?.coordinates?.latitude);
+      const lngVal = Number(data?.location?.coordinates?.longitude);
+      const hasCoords = Number.isFinite(latVal) && Number.isFinite(lngVal) && latVal !== 0 && lngVal !== 0;
+      if (data?.street || data?.city || hasCoords) {
+        return {
+          street: data.street ? String(data.street).trim() : undefined,
+          neighborhood: data.neighborhood ? String(data.neighborhood).trim() : undefined,
+          city: data.city ? String(data.city).trim() : undefined,
+          state: data.state ? String(data.state).trim() : undefined,
+          lat: hasCoords ? latVal : undefined,
+          lng: hasCoords ? lngVal : undefined,
+        };
+      }
+    }
+  } catch {
+    // Fallback para ViaCEP
+  }
+
+  try {
+    const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+    if (res.ok) {
+      const data = await res.json();
+      if (!data?.erro) {
+        return {
+          street: data.logradouro ? String(data.logradouro).trim() : undefined,
+          neighborhood: data.bairro ? String(data.bairro).trim() : undefined,
+          city: data.localidade ? String(data.localidade).trim() : undefined,
+          state: data.uf ? String(data.uf).trim() : undefined,
+        };
+      }
+    }
+  } catch {
+    // Ignora falha de CEP
+  }
+
+  return null;
+}
+
+interface NominatimHit {
+  lat: number;
+  lng: number;
+  displayName: string;
+  addresstype?: string;
+  className?: string;
+}
+
+async function queryNominatimRaw(params: URLSearchParams): Promise<NominatimHit[]> {
+  params.set("format", "json");
+  params.set("addressdetails", "1");
+  params.set("countrycodes", "br");
+  if (!params.has("limit")) params.set("limit", "3");
+  const url = `https://nominatim.openstreetmap.org/search?${params.toString()}`;
+  const res = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!res.ok) return [];
   const data = await res.json();
-  if (!Array.isArray(data) || data.length === 0) return null;
-  const lat = Number(data[0].lat);
-  const lng = Number(data[0].lon);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  return {
-    lat,
-    lng,
-    displayName: String(data[0].display_name || q),
-  };
+  if (!Array.isArray(data)) return [];
+  return data
+    .map((item: any) => ({
+      lat: Number(item.lat),
+      lng: Number(item.lon),
+      displayName: String(item.display_name || ""),
+      addresstype: String(item.addresstype || item.type || "").toLowerCase(),
+      className: String(item.class || "").toLowerCase(),
+    }))
+    .filter((h) => Number.isFinite(h.lat) && Number.isFinite(h.lng));
+}
+
+function isStreetLevelHit(hit: NominatimHit): boolean {
+  const nonStreetTypes = new Set([
+    "city",
+    "town",
+    "village",
+    "municipality",
+    "administrative",
+    "state",
+    "country",
+    "suburb",
+    "neighbourhood",
+    "quarter",
+    "city_district",
+  ]);
+  if (hit.className === "highway" || hit.className === "building") return true;
+  if (hit.addresstype && nonStreetTypes.has(hit.addresstype)) return false;
+  return true;
+}
+
+async function queryPhoton(
+  q: string,
+  expectedCity?: string,
+  requireStreet?: boolean
+): Promise<{ lat: number; lng: number; displayName: string } | null> {
+  try {
+    const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5`;
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const features = Array.isArray(data?.features) ? data.features : [];
+    const normCity = (expectedCity || "").trim().toLowerCase();
+
+    for (const f of features) {
+      const coords = f?.geometry?.coordinates;
+      const props = f?.properties || {};
+      if (!Array.isArray(coords) || coords.length < 2) continue;
+      const lng = Number(coords[0]);
+      const lat = Number(coords[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      const country = String(props.country || "").toLowerCase();
+      if (country && !country.includes("brasil") && !country.includes("brazil")) continue;
+
+      const hitCity = String(props.city || props.town || props.municipality || props.county || "").toLowerCase();
+      if (normCity && hitCity && !hitCity.includes(normCity) && !normCity.includes(hitCity)) {
+        continue;
+      }
+
+      if (requireStreet) {
+        const type = String(props.type || "").toLowerCase();
+        const osmKey = String(props.osm_key || "").toLowerCase();
+        if (type !== "street" && type !== "house" && osmKey !== "highway" && !props.street) {
+          continue;
+        }
+      }
+
+      const label = [props.street || props.name, props.housenumber, props.district, props.city, props.state]
+        .filter(Boolean)
+        .join(", ");
+      return { lat, lng, displayName: label || q };
+    }
+  } catch {
+    // Ignora falha do Photon
+  }
+  return null;
+}
+
+async function geocodeBrazilianAddress(input: {
+  endereco: string;
+  bairro: string;
+  cidade: string;
+  cep?: string;
+  uf?: string;
+}): Promise<GeoCacheEntry | null> {
+  const ufDefault = input.uf || "SP";
+  const cepInfo = input.cep ? await resolveBrazilianCep(input.cep) : null;
+
+  const targetCidade = (input.cidade || cepInfo?.city || "").trim();
+  const targetUf = (cepInfo?.state || ufDefault).trim();
+  const targetBairro = (input.bairro || cepInfo?.neighborhood || "").trim();
+
+  const parsedUserStreet = input.endereco ? expandBrazilianStreet(input.endereco) : null;
+  const candidateStreets: string[] = [];
+
+  if (cepInfo?.street) {
+    const expandedCepStreet = expandBrazilianStreet(cepInfo.street).streetWithoutNumber;
+    if (expandedCepStreet) candidateStreets.push(expandedCepStreet);
+  }
+  if (parsedUserStreet?.streetWithoutNumber) {
+    if (!candidateStreets.some((s) => s.toLowerCase() === parsedUserStreet.streetWithoutNumber.toLowerCase())) {
+      candidateStreets.push(parsedUserStreet.streetWithoutNumber);
+    }
+  }
+
+  const houseNumber = parsedUserStreet?.houseNumber || "";
+
+  // 1. Tentativa precisa por Rua (com número -> sem número -> Photon)
+  for (const streetName of candidateStreets) {
+    if (!targetCidade) continue;
+
+    // 1a. Consulta estruturada com número (se informado)
+    if (houseNumber) {
+      const p1 = new URLSearchParams({
+        street: `${houseNumber} ${streetName}`,
+        city: targetCidade,
+        state: targetUf,
+        country: "Brazil",
+      });
+      if (input.cep) p1.set("postalcode", input.cep.replace(/\D/g, ""));
+      const hits1 = await queryNominatimRaw(p1);
+      const streetHit1 = hits1.find(isStreetLevelHit);
+      if (streetHit1) {
+        return {
+          lat: streetHit1.lat,
+          lng: streetHit1.lng,
+          precision: "exact",
+          displayName: streetHit1.displayName,
+          updatedAt: Date.now(),
+        };
+      }
+    }
+
+    // 1b. Consulta estruturada pelo nome oficial expandido da rua
+    const p2 = new URLSearchParams({
+      street: streetName,
+      city: targetCidade,
+      state: targetUf,
+      country: "Brazil",
+    });
+    const hits2 = await queryNominatimRaw(p2);
+    const streetHit2 = hits2.find(isStreetLevelHit);
+    if (streetHit2) {
+      return {
+        lat: streetHit2.lat,
+        lng: streetHit2.lng,
+        precision: "exact",
+        displayName: streetHit2.displayName,
+        updatedAt: Date.now(),
+      };
+    }
+
+    // 1c. Busca livre pelo nome da rua + cidade (sem bairro que às vezes conflita no OSM)
+    const p3 = new URLSearchParams({
+      q: `${streetName}, ${targetCidade}, ${targetUf}, Brasil`,
+    });
+    const hits3 = await queryNominatimRaw(p3);
+    const streetHit3 = hits3.find(isStreetLevelHit);
+    if (streetHit3) {
+      return {
+        lat: streetHit3.lat,
+        lng: streetHit3.lng,
+        precision: "exact",
+        displayName: streetHit3.displayName,
+        updatedAt: Date.now(),
+      };
+    }
+
+    // 1d. Fallback Photon específico de rua
+    const photonHit = await queryPhoton(
+      `${streetName}, ${targetCidade}, ${targetUf}, Brasil`,
+      targetCidade,
+      true
+    );
+    if (photonHit) {
+      return {
+        lat: photonHit.lat,
+        lng: photonHit.lng,
+        precision: "exact",
+        displayName: photonHit.displayName,
+        updatedAt: Date.now(),
+      };
+    }
+  }
+
+  // 2. Coordenada direta do CEP pela BrasilAPI v2 (quando disponível)
+  if (cepInfo?.lat && cepInfo?.lng) {
+    return {
+      lat: cepInfo.lat,
+      lng: cepInfo.lng,
+      precision: "exact",
+      displayName: [cepInfo.street, targetBairro, targetCidade].filter(Boolean).join(", "),
+      updatedAt: Date.now(),
+    };
+  }
+
+  // 3. Fallback por Bairro
+  if (targetBairro && targetCidade) {
+    const pBairro = new URLSearchParams({
+      q: `${targetBairro}, ${targetCidade}, ${targetUf}, Brasil`,
+    });
+    const hitsBairro = await queryNominatimRaw(pBairro);
+    if (hitsBairro.length > 0) {
+      return {
+        lat: hitsBairro[0].lat,
+        lng: hitsBairro[0].lng,
+        precision: "bairro",
+        displayName: hitsBairro[0].displayName,
+        updatedAt: Date.now(),
+      };
+    }
+  }
+
+  // 4. Fallback por Cidade
+  if (targetCidade) {
+    const pCidade = new URLSearchParams({
+      q: `${targetCidade}, ${targetUf}, Brasil`,
+    });
+    const hitsCidade = await queryNominatimRaw(pCidade);
+    if (hitsCidade.length > 0) {
+      return {
+        lat: hitsCidade[0].lat,
+        lng: hitsCidade[0].lng,
+        precision: "cidade",
+        displayName: hitsCidade[0].displayName,
+        updatedAt: Date.now(),
+      };
+    }
+  }
+
+  return null;
 }
 
 function createPinIcon(type: "church" | "exact" | "approx" | "selected") {
@@ -225,9 +577,10 @@ export function MembrosMapTab({
   const churchBairro = activeBranchObj?.bairro || churchData?.bairro || "Santa Casa";
   const churchCidade = activeBranchObj?.cidade || churchData?.cidade || "Valparaíso";
   const churchUf = activeBranchObj?.uf || churchData?.uf || "SP";
+  const churchCep = activeBranchObj?.cep || churchData?.cep || "";
   const churchCacheKey = useMemo(
-    () => normalizeQueryKey(["church", churchEndereco, churchBairro, churchCidade, churchUf]),
-    [churchEndereco, churchBairro, churchCidade, churchUf]
+    () => normalizeQueryKey(["church", churchEndereco, churchBairro, churchCidade, churchUf, churchCep]),
+    [churchEndereco, churchBairro, churchCidade, churchUf, churchCep]
   );
 
   // Coordenadas da igreja (usa cache ou centro padrão da cidade)
@@ -237,39 +590,27 @@ export function MembrosMapTab({
     return DEFAULT_CENTER;
   }, [geoCache, churchCacheKey]);
 
-  // Geocodifica o endereço da igreja silenciosamente se não estiver em cache
+  // Geocodifica o endereço da igreja silenciosamente com o novo motor se não estiver no cache v2
   useEffect(() => {
     if (geoCache[churchCacheKey]) return;
     let active = true;
     const locateChurch = async () => {
       try {
-        const queries = [
-          `${churchEndereco}, ${churchBairro}, ${churchCidade} - ${churchUf}, Brasil`,
-          `${churchCidade} - ${churchUf}, Brasil`,
-        ];
-        for (let i = 0; i < queries.length; i++) {
-          if (!active) return;
-          const res = await queryNominatim(queries[i]);
-          if (res) {
-            setGeoCache((prev) => {
-              const next: Record<string, GeoCacheEntry> = {
-                ...prev,
-                [churchCacheKey]: {
-                  lat: res.lat,
-                  lng: res.lng,
-                  precision: i === 0 ? "exact" : "cidade",
-                  displayName: res.displayName,
-                  updatedAt: Date.now(),
-                },
-              };
-              saveGeocodeCache(next);
-              return next;
-            });
-            setMapCenterTarget([res.lat, res.lng]);
-            setMapZoomTarget(14);
-            break;
-          }
-        }
+        const res = await geocodeBrazilianAddress({
+          endereco: churchEndereco,
+          bairro: churchBairro,
+          cidade: churchCidade,
+          cep: churchCep,
+          uf: churchUf,
+        });
+        if (!active || !res) return;
+        setGeoCache((prev) => {
+          const next = { ...prev, [churchCacheKey]: res };
+          saveGeocodeCache(next);
+          return next;
+        });
+        setMapCenterTarget([res.lat, res.lng]);
+        setMapZoomTarget(15);
       } catch {
         // Fallback silencioso para DEFAULT_CENTER
       }
@@ -278,7 +619,7 @@ export function MembrosMapTab({
     return () => {
       active = false;
     };
-  }, [churchCacheKey, churchEndereco, churchBairro, churchCidade, churchUf, geoCache]);
+  }, [churchCacheKey, churchEndereco, churchBairro, churchCidade, churchCep, churchUf, geoCache]);
 
   const enrichedMembers = useMemo(() => {
     return members.map((m, idx) => {
@@ -297,7 +638,7 @@ export function MembrosMapTab({
 
       let lat: number | null = null;
       let lng: number | null = null;
-      let precision: "exact" | "bairro" | "cidade" | null = null;
+      let precision: "exact" | "bairro" | "cidade" | "manual" | null = null;
 
       if (typeof m.lat === "number" && typeof m.lng === "number" && Number.isFinite(m.lat) && Number.isFinite(m.lng)) {
         lat = m.lat;
@@ -306,11 +647,10 @@ export function MembrosMapTab({
       } else if (cacheKey && geoCache[cacheKey]) {
         const entry = geoCache[cacheKey];
         precision = entry.precision;
-        if (entry.precision === "exact") {
+        if (entry.precision === "exact" || entry.precision === "manual") {
           lat = entry.lat;
           lng = entry.lng;
         } else {
-          // Deslocamento determinístico leve para pins aproximados do mesmo bairro/cidade não se sobreporem totalmente
           const [dLat, dLng] = hashOffset(`${id}_${name}`);
           lat = entry.lat + dLat;
           lng = entry.lng + dLng;
@@ -318,7 +658,17 @@ export function MembrosMapTab({
       }
 
       const fullAddressText = [endereco, bairro, cidade, cep].filter(Boolean).join(" • ");
-      const mapsSearchQuery = [endereco, bairro, cidade, churchUf, "Brasil"].filter(Boolean).join(", ");
+      const expanded = expandBrazilianStreet(endereco);
+      const mapsSearchQuery = [
+        expanded.fullStreet || endereco,
+        bairro,
+        cidade,
+        churchUf,
+        cep,
+        "Brasil",
+      ]
+        .filter(Boolean)
+        .join(", ");
 
       return {
         raw: m,
@@ -377,7 +727,10 @@ export function MembrosMapTab({
   }, [enrichedMembers, bairroFilter, statusFilter, onlyPinned, searchTerm]);
 
   const pinnedMembers = useMemo(
-    () => filteredMembers.filter((m) => m.lat !== null && m.lng !== null) as Array<(typeof filteredMembers)[number] & { lat: number; lng: number }>,
+    () =>
+      filteredMembers.filter(
+        (m) => m.lat !== null && m.lng !== null
+      ) as Array<(typeof filteredMembers)[number] & { lat: number; lng: number }>,
     [filteredMembers]
   );
 
@@ -405,57 +758,31 @@ export function MembrosMapTab({
       return false;
     }
 
-    const attempts: Array<{ query: string; precision: "exact" | "bairro" | "cidade" }> = [];
-    if (item.endereco && item.cidade) {
-      attempts.push({
-        query: [item.endereco, item.bairro, item.cidade, churchUf, "Brasil"].filter(Boolean).join(", "),
-        precision: "exact",
-      });
-    } else if (item.endereco && item.cep) {
-      attempts.push({
-        query: `${item.endereco}, ${item.cep}, Brasil`,
-        precision: "exact",
-      });
-    }
-    if (item.bairro && item.cidade) {
-      attempts.push({
-        query: `${item.bairro}, ${item.cidade}, ${churchUf}, Brasil`,
-        precision: "bairro",
-      });
-    }
-    if (item.cidade) {
-      attempts.push({
-        query: `${item.cidade}, ${churchUf}, Brasil`,
-        precision: "cidade",
-      });
-    }
+    const entry = await geocodeBrazilianAddress({
+      endereco: item.endereco,
+      bairro: item.bairro,
+      cidade: item.cidade,
+      cep: item.cep,
+      uf: churchUf,
+    });
 
-    for (const attempt of attempts) {
-      try {
-        const result = await queryNominatim(attempt.query);
-        if (result) {
-          const entry: GeoCacheEntry = {
-            lat: result.lat,
-            lng: result.lng,
-            precision: attempt.precision,
-            displayName: result.displayName,
-            updatedAt: Date.now(),
-          };
-          setGeoCache((prev) => {
-            const next = { ...prev, [item.cacheKey]: entry };
-            saveGeocodeCache(next);
-            return next;
-          });
-          if (focusMap) {
-            setSelectedMemberId(item.id);
-            setMapCenterTarget([result.lat, result.lng]);
-            setMapZoomTarget(attempt.precision === "exact" ? 16 : 14);
-          }
-          return true;
+    if (entry) {
+      setGeoCache((prev) => {
+        const next = { ...prev, [item.cacheKey]: entry };
+        saveGeocodeCache(next);
+        return next;
+      });
+      if (focusMap) {
+        setSelectedMemberId(item.id);
+        setMapCenterTarget([entry.lat, entry.lng]);
+        setMapZoomTarget(entry.precision === "exact" ? 16 : 14);
+        if (entry.precision !== "exact") {
+          toast.info(
+            `Rua não indexada no mapa; posicionado no ${entry.precision === "bairro" ? "bairro" : "centro da cidade"}. Você pode arrastar o pino para ajustar.`
+          );
         }
-      } catch {
-        // tenta próximo nível de precisão
       }
+      return true;
     }
 
     if (focusMap) {
@@ -464,8 +791,8 @@ export function MembrosMapTab({
     return false;
   };
 
-  const handleLocateSingle = async (item: (typeof enrichedMembers)[number]) => {
-    if (item.lat !== null && item.lng !== null) {
+  const handleLocateSingle = async (item: (typeof enrichedMembers)[number], forceRefresh = false) => {
+    if (!forceRefresh && item.lat !== null && item.lng !== null) {
       setSelectedMemberId(item.id);
       setMapCenterTarget([item.lat, item.lng]);
       setMapZoomTarget(16);
@@ -479,37 +806,57 @@ export function MembrosMapTab({
     }
   };
 
-  const handleBatchLocate = async () => {
-    const missing = enrichedMembers.filter((m) => m.hasAddress && m.lat === null);
-    if (missing.length === 0) {
+  const handleBatchLocate = async (forceRefreshAll = false) => {
+    const targets = forceRefreshAll
+      ? enrichedMembers.filter((m) => m.hasAddress)
+      : enrichedMembers.filter((m) => m.hasAddress && m.lat === null);
+
+    if (targets.length === 0) {
       toast.success("Todos os membros com endereço já estão posicionados no mapa!");
       return;
     }
 
     cancelBatchRef.current = false;
     setIsBatchGeocoding(true);
-    setBatchProgress({ current: 0, total: missing.length });
+    setBatchProgress({ current: 0, total: targets.length });
 
     let locatedCount = 0;
     try {
-      for (let i = 0; i < missing.length; i++) {
+      for (let i = 0; i < targets.length; i++) {
         if (cancelBatchRef.current) break;
-        setBatchProgress({ current: i + 1, total: missing.length });
-        const ok = await geocodeSingleMember(missing[i], false);
+        setBatchProgress({ current: i + 1, total: targets.length });
+        const ok = await geocodeSingleMember(targets[i], false);
         if (ok) locatedCount++;
-        // Respeita intervalo cortês do OpenStreetMap Nominatim
-        if (i < missing.length - 1 && !cancelBatchRef.current) {
-          await new Promise((resolve) => setTimeout(resolve, 1050));
+        if (i < targets.length - 1 && !cancelBatchRef.current) {
+          await new Promise((resolve) => setTimeout(resolve, 900));
         }
       }
       if (cancelBatchRef.current) {
-        toast.info(`Localização interrompida (${locatedCount} endereço(s) adicionado(s)).`);
+        toast.info(`Localização interrompida (${locatedCount} endereço(s) atualizado(s)).`);
       } else {
-        toast.success(`Mapeamento concluído! ${locatedCount} de ${missing.length} endereço(s) localizado(s) no mapa.`);
+        toast.success(`Mapeamento concluído! ${locatedCount} de ${targets.length} endereço(s) localizado(s) no mapa.`);
       }
     } finally {
       setIsBatchGeocoding(false);
     }
+  };
+
+  const handleManualMarkerDrag = (item: (typeof enrichedMembers)[number], lat: number, lng: number) => {
+    if (!item.cacheKey) return;
+    const entry: GeoCacheEntry = {
+      lat,
+      lng,
+      precision: "manual",
+      displayName: item.fullAddressText,
+      updatedAt: Date.now(),
+    };
+    setGeoCache((prev) => {
+      const next = { ...prev, [item.cacheKey]: entry };
+      saveGeocodeCache(next);
+      return next;
+    });
+    setSelectedMemberId(item.id);
+    toast.success(`Posição de ${item.name} ajustada manualmente no mapa!`);
   };
 
   const churchIcon = useMemo(() => createPinIcon("church"), []);
@@ -529,7 +876,7 @@ export function MembrosMapTab({
                 Mapa de Membros & Distribuição Geográfica
               </CardTitle>
               <CardDescription className="text-sm text-slate-600 dark:text-slate-400">
-                Visualize onde os membros residem por rua, bairro e cidade para planejar visitações pastorais, células e atendimento social.
+                Visualize onde os membros residem por rua, bairro e cidade. Caso necessário, arraste qualquer pino para ajustar o ponto exato.
               </CardDescription>
             </div>
 
@@ -541,7 +888,7 @@ export function MembrosMapTab({
                 onClick={() => {
                   setSelectedMemberId(null);
                   setMapCenterTarget(churchCoords);
-                  setMapZoomTarget(14);
+                  setMapZoomTarget(15);
                 }}
                 className="gap-1.5"
               >
@@ -563,15 +910,30 @@ export function MembrosMapTab({
                   Parar ({batchProgress.current}/{batchProgress.total})
                 </Button>
               ) : (
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleBatchLocate}
-                  className="gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white"
-                >
-                  <LocateFixed className="w-4 h-4" />
-                  Localizar Endereços no Mapa
-                </Button>
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => handleBatchLocate(false)}
+                    className="gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white"
+                  >
+                    <LocateFixed className="w-4 h-4" />
+                    Localizar Endereços no Mapa
+                  </Button>
+                  {totalPinnedAll > 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleBatchLocate(true)}
+                      className="gap-1.5"
+                      title="Recalcular coordenadas de todos os endereços"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Recalcular Pinos
+                    </Button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -699,7 +1061,7 @@ export function MembrosMapTab({
           <div className="relative h-[440px] sm:h-[540px] w-full isolate z-0 bg-slate-100 dark:bg-slate-900">
             <MapContainer
               center={churchCoords}
-              zoom={14}
+              zoom={15}
               scrollWheelZoom={true}
               className="h-full w-full z-0"
             >
@@ -724,21 +1086,28 @@ export function MembrosMapTab({
                 </Popup>
               </Marker>
 
-              {/* Pinos dos Membros */}
+              {/* Pinos dos Membros (arrastáveis para ajuste fino) */}
               {pinnedMembers.map((m) => {
                 const isSelected = selectedMemberId === m.id;
-                const icon = isSelected ? selectedIcon : m.precision === "exact" ? exactIcon : approxIcon;
+                const isPrecise = m.precision === "exact" || m.precision === "manual";
+                const icon = isSelected ? selectedIcon : isPrecise ? exactIcon : approxIcon;
                 return (
                   <Marker
                     key={m.id}
                     position={[m.lat, m.lng]}
                     icon={icon}
+                    draggable={true}
                     eventHandlers={{
                       click: () => setSelectedMemberId(m.id),
+                      dragend: (e) => {
+                        const marker = e.target;
+                        const pos = marker.getLatLng();
+                        handleManualMarkerDrag(m, pos.lat, pos.lng);
+                      },
                     }}
                   >
                     <Popup>
-                      <div className="space-y-2 min-w-[215px]">
+                      <div className="space-y-2 min-w-[220px]">
                         <div>
                           <div className="font-bold text-slate-900 text-sm">{m.name}</div>
                           <div className="text-[11px] text-slate-500">
@@ -746,13 +1115,18 @@ export function MembrosMapTab({
                           </div>
                         </div>
 
-                        <div className="text-xs text-slate-700 border-t pt-1.5 space-y-0.5">
+                        <div className="text-xs text-slate-700 border-t pt-1.5 space-y-1">
                           <div>{m.fullAddressText || "Endereço não informado"}</div>
-                          {m.precision !== "exact" && (
-                            <div className="text-[10px] text-emerald-700 font-medium">
-                              Localização aproximada ({m.precision === "bairro" ? "por bairro" : "por cidade"})
-                            </div>
-                          )}
+                          <div className="text-[10px] font-medium flex items-center gap-1 text-slate-500">
+                            <Move className="w-3 h-3 shrink-0" />
+                            <span>
+                              {m.precision === "manual"
+                                ? "Pino ajustado manualmente"
+                                : m.precision === "exact"
+                                  ? "Localizado pela rua (arraste se quiser ajustar)"
+                                  : `Aprox. ${m.precision === "bairro" ? "bairro" : "cidade"} (arraste para a casa)`}
+                            </span>
+                          </div>
                         </div>
 
                         <div className="flex flex-wrap gap-1.5 pt-1">
@@ -796,7 +1170,7 @@ export function MembrosMapTab({
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded-full bg-blue-600 inline-block border border-white" />
-                Endereço Exato
+                Rua Localizada
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded-full bg-emerald-600 inline-block border border-white" />
@@ -907,11 +1281,21 @@ export function MembrosMapTab({
                           <div className="shrink-0">
                             {isPinned ? (
                               <span
-                                className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400"
-                                title={m.precision === "exact" ? "Localização exata" : "Localização aproximada"}
+                                className={`inline-flex items-center gap-1 text-[10px] font-semibold ${
+                                  m.precision === "exact" || m.precision === "manual"
+                                    ? "text-emerald-700 dark:text-emerald-400"
+                                    : "text-amber-600 dark:text-amber-400"
+                                }`}
+                                title={
+                                  m.precision === "manual"
+                                    ? "Ajustado manualmente"
+                                    : m.precision === "exact"
+                                      ? "Rua localizada no mapa"
+                                      : "Aproximação por bairro/cidade"
+                                }
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                No mapa
+                                {m.precision === "exact" || m.precision === "manual" ? "Rua no mapa" : "Aprox. bairro"}
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-600 dark:text-amber-400">
@@ -928,7 +1312,7 @@ export function MembrosMapTab({
                             variant="outline"
                             size="sm"
                             disabled={isLoadingThis || !m.hasAddress}
-                            onClick={() => handleLocateSingle(m)}
+                            onClick={() => handleLocateSingle(m, false)}
                             className="h-7 px-2 text-[11px] gap-1"
                           >
                             {isLoadingThis ? (
@@ -940,6 +1324,21 @@ export function MembrosMapTab({
                             )}
                             {isPinned ? "Ver no Mapa" : "Localizar"}
                           </Button>
+
+                          {isPinned && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={isLoadingThis || !m.hasAddress}
+                              onClick={() => handleLocateSingle(m, true)}
+                              className="h-7 px-2 text-[11px] gap-1"
+                              title="Buscar novamente coordenadas deste endereço"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              Re-localizar
+                            </Button>
+                          )}
 
                           <Button
                             type="button"

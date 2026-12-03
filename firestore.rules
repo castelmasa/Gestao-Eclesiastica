@@ -314,6 +314,11 @@ service cloud.firestore {
       allow list: if isAuthorizedUser();
       allow create, update: if isValidId(id) && isAuthorizedUser() && incoming() is map;
     }
+    match /certificate_backgrounds/{id} {
+      allow get, delete: if isValidId(id) && isAuthorizedUser();
+      allow list: if isAuthorizedUser();
+      allow create, update: if isValidId(id) && isAuthorizedUser() && incoming() is map;
+    }
 
     // Leads de demonstração (acesso restrito a administradores)
     match /leads_testadores/{leadId} {

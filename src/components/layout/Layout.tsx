@@ -131,6 +131,7 @@ export function Layout() {
       const lastChecked = localStorage.getItem('lastCheckedNotifs');
       
       if (lastChecked !== today) {
+        localStorage.setItem('lastCheckedNotifs', today);
         try {
             // Fetch Members and Transactions from Firestore
             const membersSnap = await getDocs(collection(db, 'members'));
@@ -146,21 +147,19 @@ export function Layout() {
             
             members.forEach((m: any) => {
               if (m.birthDate) {
-                const [y, mm, d] = m.birthDate.split('-');
+                const [, mm, d] = m.birthDate.split('-');
                 if (parseInt(mm) === currentMonth && parseInt(d) === currentDay) {
-                  // Generate default notification
-                  addDoc(collection(db, 'notifications'), {
-                    title: "Aniversariante do Dia",
-                    message: `Hoje é aniversário de ${m.name}!`,
-                    link: "/secretaria",
-                    read: false,
-                    createdAt: serverTimestamp()
-                  });
-                  
-                  // Dispatch automation event
-                  window.dispatchEvent(new CustomEvent('app:birthday', { 
-                     detail: { name: m.name, email: m.email, phone: m.phone, message: `Feliz aniversário ${m.name}!` } 
-                  }));
+                  setNotifications((prev) => [
+                    {
+                      id: `local_bday_${m.id}_${today}`,
+                      title: "Aniversariante do Dia",
+                      message: `Hoje é aniversário de ${m.name}!`,
+                      link: "/secretaria",
+                      read: false,
+                    },
+                    ...prev.filter((n) => n.id !== `local_bday_${m.id}_${today}`),
+                  ]);
+                  setUnreadCount((c) => c + 1);
                 }
               }
 
@@ -168,13 +167,18 @@ export function Layout() {
               if (m.status === 'ativo') {
                   const memberTithes = txs.filter((t: any) => t.memberId === m.id && t.type === 'entrada' && (t.category || '').toLowerCase().includes('dízimo'));
                   if (memberTithes.length > 0) {
-                      // Has tithed before. When was the last one?
                       const lastTitheDate = new Date(Math.max(...memberTithes.map((t: any) => new Date(t.date).getTime())));
                       if (lastTitheDate < ninetyDaysAgo) {
-                          // Inactive for > 90 days
-                          window.dispatchEvent(new CustomEvent('app:inactive-tither', {
-                              detail: { name: m.name, desc: `O membro ${m.name} não registra dízimos há mais de 90 dias.`, link: "/financeiro" }
-                          }));
+                          setNotifications((prev) => [
+                            {
+                              id: `local_inact_${m.id}_${today}`,
+                              title: "Atenção Pastoral: Dizimista Inativo (>90 dias)",
+                              message: `O membro ${m.name} não registra dízimos há mais de 90 dias.`,
+                              link: "/financeiro",
+                              read: false,
+                            },
+                            ...prev.filter((n) => n.id !== `local_inact_${m.id}_${today}`),
+                          ]);
                       }
                   }
               }
@@ -193,19 +197,21 @@ export function Layout() {
                    const alreadyNotified = localStorage.getItem(notifId);
                    if (!alreadyNotified) {
                      localStorage.setItem(notifId, 'true');
-                     addDoc(collection(db, 'notifications'), {
-                        title: "Conta Próxima ao Vencimento",
-                        message: `A despesa "${t.description}" (${t.amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}) vence em breve.`,
-                        link: "/financeiro",
-                        read: false,
-                        createdAt: serverTimestamp()
-                     });
+                     setNotifications((prev) => [
+                       {
+                         id: notifId,
+                         title: "Conta Próxima ao Vencimento",
+                         message: `A despesa "${t.description}" (${t.amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}) vence em breve.`,
+                         link: "/financeiro",
+                         read: false,
+                       },
+                       ...prev.filter((n) => n.id !== notifId),
+                     ]);
+                     setUnreadCount((c) => c + 1);
                    }
                  }
                }
             });
-
-            localStorage.setItem('lastCheckedNotifs', today);
         } catch (err) {
             console.error("Erro ao verificar notificações diárias", err);
         }
@@ -221,7 +227,11 @@ export function Layout() {
   const markAsRead = async (id: string, link?: string) => {
      try {
        setIsNotifOpen(false);
-       await updateDoc(doc(db, 'notifications', id), { read: true });
+       setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+       setUnreadCount((c) => Math.max(0, c - 1));
+       if (!id.startsWith("local_") && !id.startsWith("vencimento_")) {
+         await updateDoc(doc(db, 'notifications', id), { read: true });
+       }
        if (link) {
          navigate(link);
        }
@@ -233,8 +243,12 @@ export function Layout() {
   const markAllAsRead = async () => {
      try {
         const unreadNotifs = notifications.filter(n => !n.read);
+        setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+        setUnreadCount(0);
         for (const n of unreadNotifs) {
-           await updateDoc(doc(db, 'notifications', n.id), { read: true });
+           if (!n.id.startsWith("local_") && !n.id.startsWith("vencimento_")) {
+             await updateDoc(doc(db, 'notifications', n.id), { read: true });
+           }
         }
      } catch (error) {
        console.error(error);
@@ -345,7 +359,7 @@ export function Layout() {
                   link: payload.link || "/",
                   read: false,
                   createdAt: serverTimestamp()
-                });
+                }).catch((err) => console.warn("Aviso ao salvar notificação:", err));
             } else if (rule.action === 'SEND_EMAIL') {
                 toast.success(`E-mail automático na fila de envio: "${finalMessage}"`);
                 addDoc(collection(db, 'notifications'), {
@@ -354,7 +368,7 @@ export function Layout() {
                   link: payload.link || "/",
                   read: false,
                   createdAt: serverTimestamp()
-                });
+                }).catch((err) => console.warn("Aviso ao salvar notificação de e-mail:", err));
             } else if (rule.action === 'SEND_WHATSAPP') {
                 toast.success(`Mensagem de WhatsApp na fila: "${finalMessage}"`);
                 addDoc(collection(db, 'notifications'), {
@@ -363,7 +377,7 @@ export function Layout() {
                   link: payload.link || "/",
                   read: false,
                   createdAt: serverTimestamp()
-                });
+                }).catch((err) => console.warn("Aviso ao salvar notificação de WhatsApp:", err));
             }
         });
     };

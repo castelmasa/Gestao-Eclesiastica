@@ -76,11 +76,15 @@ export const printDocument = (
   let beforeCb: (() => void) | undefined;
   let afterCb: (() => void) | undefined = onAfterPrint;
   let explicitTargetId: string | undefined = targetElementId;
+  let docTitle: string | undefined;
+  let orientation: 'portrait' | 'landscape' = 'portrait';
 
   if (typeof arg1 === 'object' && arg1 !== null) {
     explicitTargetId = arg1.elementId || arg1.targetElementId;
     beforeCb = arg1.onBeforePrint;
     if (arg1.onAfterPrint) afterCb = arg1.onAfterPrint;
+    if (arg1.title) docTitle = arg1.title;
+    if (arg1.orientation) orientation = arg1.orientation;
   } else if (typeof arg1 === 'string') {
     explicitTargetId = arg1;
   } else if (typeof arg1 === 'function') {
@@ -138,13 +142,19 @@ export const printDocument = (
       document.body.appendChild(printStage);
     }
 
-    // Clone target HTML into print stage so it's immune to parent transforms (zoom/scale) or modal print:hidden
+    // Clone target HTML & root inline styles into print stage so it's immune to parent transforms (zoom/scale)
     printStage.innerHTML = printableEl.innerHTML;
     printStage.className = printableEl.className || '';
+    printStage.style.cssText = printableEl.style.cssText || '';
+    printStage.style.transform = 'none';
+    printStage.style.margin = '0 auto';
 
     // Remove any legacy inner <style> tags that had conflicting visibility rules
     const innerStyles = printStage.querySelectorAll('style');
     innerStyles.forEach(s => s.remove());
+
+    const pageWidth = orientation === 'landscape' ? '297mm' : '210mm';
+    const pageHeight = orientation === 'landscape' ? '210mm' : '297mm';
 
     // Inject high-priority print styles so ONLY the staging container prints cleanly on A4
     const printStyleId = '__church_print_style_injector__';
@@ -163,7 +173,7 @@ export const printDocument = (
       }
       @media print {
         @page {
-          size: A4 portrait;
+          size: A4 ${orientation};
           margin: 0mm !important;
         }
         html, body {
@@ -172,7 +182,7 @@ export const printDocument = (
           color: #000000 !important;
           margin: 0 !important;
           padding: 0 !important;
-          width: 210mm !important;
+          width: ${pageWidth} !important;
           height: auto !important;
           overflow: visible !important;
           -webkit-print-color-adjust: exact !important;
@@ -186,29 +196,31 @@ export const printDocument = (
         #${stageId} {
           display: block !important;
           visibility: visible !important;
-          position: static !important;
+          position: relative !important;
           left: auto !important;
           top: auto !important;
-          width: 210mm !important;
+          width: ${pageWidth} !important;
+          min-height: ${pageHeight} !important;
           margin: 0 auto !important;
           padding: 0 !important;
-          background: #ffffff !important;
           box-shadow: none !important;
           transform: none !important;
           z-index: 99999999 !important;
           -webkit-print-color-adjust: exact !important;
           print-color-adjust: exact !important;
+          color-adjust: exact !important;
         }
         #${stageId} * {
           visibility: visible !important;
           -webkit-print-color-adjust: exact !important;
           print-color-adjust: exact !important;
+          color-adjust: exact !important;
         }
         .recibo-page {
-          width: 210mm !important;
-          height: 297mm !important;
-          max-height: 297mm !important;
-          min-height: 297mm !important;
+          width: ${pageWidth} !important;
+          height: ${pageHeight} !important;
+          max-height: ${pageHeight} !important;
+          min-height: ${pageHeight} !important;
           box-sizing: border-box !important;
           margin: 0 auto !important;
           padding: 12mm 10mm !important;
@@ -224,10 +236,10 @@ export const printDocument = (
           background: #ffffff !important;
         }
         .print-page, .dynamic-page {
-          width: 210mm !important;
-          height: 297mm !important;
-          max-height: 297mm !important;
-          min-height: 297mm !important;
+          width: ${pageWidth} !important;
+          height: ${pageHeight} !important;
+          max-height: ${pageHeight} !important;
+          min-height: ${pageHeight} !important;
           box-sizing: border-box !important;
           margin: 0 auto !important;
           padding: 8mm !important;
@@ -249,8 +261,16 @@ export const printDocument = (
       }
     `;
 
+    const originalDocTitle = document.title;
+    if (docTitle) {
+      document.title = docTitle;
+    }
+
     const cleanupPrintArtifacts = () => {
       try {
+        if (docTitle) {
+          document.title = originalDocTitle;
+        }
         const s = document.getElementById(printStyleId);
         if (s) s.remove();
         const st = document.getElementById(stageId);
@@ -258,42 +278,96 @@ export const printDocument = (
       } catch {}
     };
 
-    let beforePrintFired = false;
-    const markPrinted = () => { beforePrintFired = true; };
+    let printDialogActivated = false;
+    const markPrinted = () => {
+      printDialogActivated = true;
+    };
     window.addEventListener('beforeprint', markPrinted, { once: true });
 
+    const mediaQueryList = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
+    const handleMediaChange = (mql: MediaQueryListEvent) => {
+      if (mql.matches) {
+        printDialogActivated = true;
+      }
+    };
+    if (mediaQueryList) {
+      try {
+        mediaQueryList.addEventListener('change', handleMediaChange);
+      } catch {
+        // Safari older listener fallback
+        try {
+          (mediaQueryList as any).addListener?.(handleMediaChange);
+        } catch {}
+      }
+    }
+
+    let afterPrintHandled = false;
     window.addEventListener(
       'afterprint',
       () => {
+        if (afterPrintHandled) return;
+        afterPrintHandled = true;
         cleanupPrintArtifacts();
         if (afterCb) afterCb();
       },
       { once: true }
     );
 
+    const safePdfBase = (docTitle || explicitTargetId || `documento-${new Date().toISOString().slice(0, 10)}`)
+      .replace(/[^a-zA-Z0-9_\-\u00C0-\u017F]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    const capturedPrintableEl = printableEl;
+
     // Trigger native print synchronously within user gesture
+    let printThrew = false;
+    const startMs = Date.now();
     try {
       window.focus();
       window.print();
     } catch (printErr) {
+      printThrew = true;
       console.warn("window.print bloqueado ou indisponível:", printErr);
+    }
+    const elapsedMs = Date.now() - startMs;
+    if (elapsedMs > 400) {
+      // Browser blocked synchronously on the native print modal
+      printDialogActivated = true;
     }
 
     setTimeout(() => {
       window.removeEventListener('beforeprint', markPrinted);
-      // Keep artifacts only if dialog is still open; if browser skipped print completely, clean up
-      if (!beforePrintFired) {
-        cleanupPrintArtifacts();
+      if (mediaQueryList) {
+        try {
+          mediaQueryList.removeEventListener('change', handleMediaChange);
+        } catch {
+          try {
+            (mediaQueryList as any).removeListener?.(handleMediaChange);
+          } catch {}
+        }
       }
-    }, 1500);
+
+      if (!printDialogActivated || printThrew) {
+        cleanupPrintArtifacts();
+        toast.info("Impressão direta bloqueada neste navegador/painel. Gerando PDF A4 pronto para imprimir...", {
+          duration: 4500,
+        });
+        void downloadElementAsPdf(capturedPrintableEl, `${safePdfBase || 'documento'}.pdf`, { orientation }).then(() => {
+          if (!afterPrintHandled && afterCb) {
+            afterPrintHandled = true;
+            afterCb();
+          }
+        });
+      }
+    }, 450);
 
     return true;
   } catch (err) {
     console.warn("Print call issue:", err);
     try {
-      const targetId = targetElementId || 'printable-standard';
-      downloadElementAsPdf(targetId, `formulario-${new Date().toISOString().slice(0, 10)}.pdf`);
-      if (onAfterPrint) onAfterPrint();
+      const targetId = explicitTargetId || 'printable-standard';
+      const fallbackTitle = (docTitle || `formulario-${new Date().toISOString().slice(0, 10)}`).replace(/[^a-zA-Z0-9_\-\u00C0-\u017F]+/g, '_');
+      void downloadElementAsPdf(targetId, `${fallbackTitle}.pdf`, { orientation });
+      if (afterCb) afterCb();
       return true;
     } catch (fallbackErr) {
       console.error("Window print error:", fallbackErr);
@@ -309,7 +383,8 @@ export const printDocument = (
  */
 export async function downloadElementAsPdf(
   target: string | HTMLElement, 
-  fileName: string = 'documento.pdf'
+  fileName: string = 'documento.pdf',
+  options?: { orientation?: 'portrait' | 'landscape' }
 ): Promise<boolean> {
   let element: HTMLElement | null = null;
 
@@ -363,10 +438,16 @@ export async function downloadElementAsPdf(
       parentEl.style.transform = 'none';
     }
 
+    const pdfOrientation: 'portrait' | 'landscape' =
+      options?.orientation ||
+      (element.offsetWidth > element.offsetHeight + 40 ? 'landscape' : 'portrait');
+    const pageW = pdfOrientation === 'landscape' ? 297 : 210;
+    const pageH = pdfOrientation === 'landscape' ? 210 : 297;
+
     // Identify if there are multiple pages (.print-page, .recibo-page, .dynamic-page)
     const pages = element.querySelectorAll('.print-page, .recibo-page, .dynamic-page');
     const pdf = new jsPDF({
-      orientation: 'portrait',
+      orientation: pdfOrientation,
       unit: 'mm',
       format: 'a4'
     });
@@ -380,38 +461,38 @@ export async function downloadElementAsPdf(
           backgroundColor: '#ffffff'
         });
         if (i > 0) {
-          pdf.addPage('a4', 'portrait');
+          pdf.addPage('a4', pdfOrientation);
         }
         const imgProps = pdf.getImageProperties(dataUrl);
-        const imgWidth = 210;
+        const imgWidth = pageW;
         const imgHeight = (imgProps.height * imgWidth) / imgProps.width;
 
-        if (imgHeight >= 290) {
-          pdf.addImage(dataUrl, 'PNG', 0, 0, 210, 297);
+        if (imgHeight >= pageH - 6) {
+          pdf.addImage(dataUrl, 'PNG', 0, 0, pageW, pageH);
         } else {
-          const yOffset = (297 - imgHeight) / 2;
+          const yOffset = (pageH - imgHeight) / 2;
           pdf.addImage(dataUrl, 'PNG', 0, Math.max(0, yOffset), imgWidth, imgHeight);
         }
       }
     } else {
       const dataUrl = await safeToPng(element, {
         quality: 0.98,
-        pixelRatio: 2,
+        pixelRatio: 2.5,
         backgroundColor: '#ffffff'
       });
       const imgProps = pdf.getImageProperties(dataUrl);
-      const imgWidth = 210;
+      const imgWidth = pageW;
       const imgHeight = (imgProps.height * imgWidth) / imgProps.width;
 
-      if (imgHeight >= 290) {
-        pdf.addImage(dataUrl, 'PNG', 0, 0, 210, 297);
-      } else if (imgHeight > 297) {
-        const scaledHeight = 297;
+      if (Math.abs(imgHeight - pageH) <= 6 || imgHeight >= pageH - 6) {
+        pdf.addImage(dataUrl, 'PNG', 0, 0, pageW, pageH);
+      } else if (imgHeight > pageH) {
+        const scaledHeight = pageH;
         const scaledWidth = (imgProps.width * scaledHeight) / imgProps.height;
-        const xOffset = (210 - scaledWidth) / 2;
+        const xOffset = (pageW - scaledWidth) / 2;
         pdf.addImage(dataUrl, 'PNG', xOffset, 0, scaledWidth, scaledHeight);
       } else {
-        const yOffset = (297 - imgHeight) / 2;
+        const yOffset = (pageH - imgHeight) / 2;
         pdf.addImage(dataUrl, 'PNG', 0, Math.max(0, yOffset), imgWidth, imgHeight);
       }
     }

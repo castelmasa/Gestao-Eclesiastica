@@ -235,6 +235,24 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "createdAt"]
+    },
+    "CertificateBackground": {
+      "title": "CertificateBackground",
+      "description": "Reusable certificate background image stored per branch and linked to specific certificate models",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 140 },
+        "url": { "type": "string", "maxLength": 900000 },
+        "storagePath": { "type": "string", "maxLength": 300 },
+        "fit": { "type": "string", "enum": ["cover", "contain", "fill"] },
+        "opacity": { "type": "number" },
+        "colorMode": { "type": "string", "maxLength": 30 },
+        "colorHex": { "type": "string", "maxLength": 20 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["name", "url", "createdAt"]
     }
   },
   "firestore": {
@@ -289,6 +307,10 @@
     "certificate_presets/{id}": {
       "schema": { "$ref": "#/entities/CertificatePreset" },
       "description": "Favorite certificate design presets (fonts, colors, borders, backgrounds)"
+    },
+    "certificate_backgrounds/{id}": {
+      "schema": { "$ref": "#/entities/CertificateBackground" },
+      "description": "Organized library of certificate background images linked by certificate model"
     }
   }
 }

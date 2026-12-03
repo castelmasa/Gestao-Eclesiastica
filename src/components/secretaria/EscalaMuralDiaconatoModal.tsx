@@ -750,25 +750,30 @@ export function EscalaMuralDiaconatoModal({
       updatedAt: serverTimestamp()
     };
 
+    const withTimeout = <T,>(promise: Promise<T>, ms = 3000): Promise<T> =>
+      Promise.race([
+        promise,
+        new Promise<T>((_, reject) => setTimeout(() => reject(new Error("firestore_timeout")), ms)),
+      ]);
+
     try {
       if (currentScaleId) {
-        // Update existing scale in database
-        await updateDoc(doc(db, "escalaDiaconato", currentScaleId), payload);
+        await withTimeout(updateDoc(doc(db, "escalaDiaconato", currentScaleId), payload), 3500);
         toast.success(`Escala "${periodMonthYear}" atualizada com sucesso no banco de dados!`);
       } else {
-        // Create new scale in database
-        const docRef = await addDoc(collection(db, "escalaDiaconato"), {
-          ...payload,
-          createdAt: serverTimestamp()
-        });
+        const docRef = await withTimeout(
+          addDoc(collection(db, "escalaDiaconato"), {
+            ...payload,
+            createdAt: serverTimestamp()
+          }),
+          3500
+        );
         setCurrentScaleId(docRef.id);
         toast.success(`Nova escala "${periodMonthYear}" salva com sucesso! Você pode continuar editando.`);
       }
-      // Also ensure volunteers roster is synced
       persistVolunteersToStorage(volunteers);
     } catch (err) {
-      console.warn("Could not save to Firestore, saving to localStorage:", err);
-      // LocalStorage fallback
+      console.warn("Could not save to Firestore immediately, saving locally:", err);
       const currentList: EscalaMuralRecord[] = JSON.parse(localStorage.getItem("church_escala_diaconato_mural") || "[]");
       const recordToSave: EscalaMuralRecord = {
         id: currentScaleId || `scale_${Date.now()}`,
@@ -815,14 +820,7 @@ export function EscalaMuralDiaconatoModal({
     const targetId = scaleToDelete;
 
     try {
-      // 1. Tentar deletar do Firestore
-      try {
-        await deleteDoc(doc(db, "escalaDiaconato", targetId));
-      } catch (e) {
-        console.warn("Aviso Firestore ao excluir doc:", e);
-      }
-
-      // 2. Atualizar estado local e localStorage de forma síncrona
+      // 1. Atualizar estado local e localStorage imediatamente
       setSavedScales(prev => {
         const filtered = prev.filter(s => s.id !== targetId);
         try {
@@ -833,9 +831,18 @@ export function EscalaMuralDiaconatoModal({
         return filtered;
       });
 
-      // 3. Se a escala excluída for a que está aberta, reiniciar para nova escala
       if (currentScaleId === targetId) {
         handleNewScale();
+      }
+
+      // 2. Tentar deletar do Firestore com timeout limitado para nunca travar a UI
+      try {
+        await Promise.race([
+          deleteDoc(doc(db, "escalaDiaconato", targetId)),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("firestore_delete_timeout")), 2500))
+        ]);
+      } catch (e) {
+        console.warn("Aviso Firestore ao excluir doc:", e);
       }
 
       toast.success("Escala excluída do sistema com sucesso!", { id: toastId });
@@ -881,53 +888,43 @@ export function EscalaMuralDiaconatoModal({
     toast.success("Texto da escala copiado para o WhatsApp com sucesso!");
   };
 
-  // Print A4 Mural (Always uses the permanent mounted printable container)
+  // Print A4 Mural (Prefers active visible preview sheet, falls back to permanent mounted container)
   const handlePrintMural = () => {
-    toast.info("Preparando impressão da escala para o mural...");
+    const visibleSheet = document.getElementById("escala-mural-printable-container");
+    const targetId = visibleSheet ? "escala-mural-printable-container" : "escala-mural-printable-container-permanent";
     const printed = printDocument({
-      elementId: "escala-mural-printable-container-permanent",
-      title: `Escala_Diaconato_Mural_${periodMonthYear.replace(/\s+/g, '_')}`
+      elementId: targetId,
+      title: `Escala_Diaconato_Mural_${periodMonthYear.replace(/\s+/g, '_')}`,
+      orientation: "portrait"
     });
-    if (!printed) {
-      // Fallback to active tab container if needed
+    if (!printed && targetId !== "escala-mural-printable-container-permanent") {
       printDocument({
-        elementId: "escala-mural-printable-container",
-        title: `Escala_Diaconato_Mural_${periodMonthYear.replace(/\s+/g, '_')}`
+        elementId: "escala-mural-printable-container-permanent",
+        title: `Escala_Diaconato_Mural_${periodMonthYear.replace(/\s+/g, '_')}`,
+        orientation: "portrait"
       });
     }
   };
 
   // Download PDF
   const handleDownloadPdf = async () => {
-    const toastId = toast.loading("Gerando arquivo PDF para o mural...");
-    let success = await downloadElementAsPdf(
-      "escala-mural-printable-container-permanent",
-      `Escala_Mural_Diaconato_${periodMonthYear.replace(/\s+/g, '_')}.pdf`
-    );
-    if (!success) {
-      success = await downloadElementAsPdf(
-        "escala-mural-printable-container",
-        `Escala_Mural_Diaconato_${periodMonthYear.replace(/\s+/g, '_')}.pdf`
-      );
-    }
-    if (success) {
-      toast.success("PDF da escala baixado com sucesso!", { id: toastId });
-    } else {
-      toast.error("Erro ao gerar PDF. Use o botão de Imprimir para salvar em PDF.", { id: toastId });
+    const visibleSheet = document.getElementById("escala-mural-printable-container");
+    const targetId = visibleSheet ? "escala-mural-printable-container" : "escala-mural-printable-container-permanent";
+    const fileName = `Escala_Mural_Diaconato_${periodMonthYear.replace(/\s+/g, '_')}.pdf`;
+    let success = await downloadElementAsPdf(targetId, fileName);
+    if (!success && targetId !== "escala-mural-printable-container-permanent") {
+      success = await downloadElementAsPdf("escala-mural-printable-container-permanent", fileName);
     }
   };
 
   // Download Image (PNG)
   const handleDownloadImage = async () => {
-    let success = await downloadElementAsImage(
-      "escala-mural-printable-container-permanent",
-      `Escala_Mural_Diaconato_${periodMonthYear.replace(/\s+/g, '_')}.png`
-    );
-    if (!success) {
-      success = await downloadElementAsImage(
-        "escala-mural-printable-container",
-        `Escala_Mural_Diaconato_${periodMonthYear.replace(/\s+/g, '_')}.png`
-      );
+    const visibleSheet = document.getElementById("escala-mural-printable-container");
+    const targetId = visibleSheet ? "escala-mural-printable-container" : "escala-mural-printable-container-permanent";
+    const fileName = `Escala_Mural_Diaconato_${periodMonthYear.replace(/\s+/g, '_')}.png`;
+    let success = await downloadElementAsImage(targetId, fileName);
+    if (!success && targetId !== "escala-mural-printable-container-permanent") {
+      await downloadElementAsImage("escala-mural-printable-container-permanent", fileName);
     }
   };
 
@@ -1243,7 +1240,6 @@ export function EscalaMuralDiaconatoModal({
           left: '-12000px', 
           top: 0, 
           width: '210mm', 
-          opacity: 0, 
           pointerEvents: 'none',
           zIndex: -1 
         }}
@@ -2378,7 +2374,7 @@ export function EscalaMuralDiaconatoModal({
       </Dialog>
 
       {/* Modal de Confirmação Segura de Exclusão de Escala (Anexo 4) */}
-      <Dialog open={!!scaleToDelete} onOpenChange={(open) => !open && setScaleToDelete(null)}>
+      <Dialog open={!!scaleToDelete} onOpenChange={(open) => { if (!open) { setIsDeletingScale(false); setScaleToDelete(null); } }}>
         <DialogContent className="max-w-md p-6">
           <DialogHeader className="border-b pb-3">
             <div className="flex items-center gap-2">
