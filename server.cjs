@@ -561,8 +561,15 @@ O design HTML deve usar estilos inline b\xE1sicos (cores suaves, fontes limpas) 
   let viteInitError = null;
   let viteReadyPromise = null;
   if (process.env.NODE_ENV === "production" && distExists) {
-    app.use(import_express.default.static(distPath));
+    app.use(import_express.default.static(distPath, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith("index.html") || filePath.endsWith("sw.js") || filePath.endsWith("registerSW.js") || filePath.endsWith("manifest.webmanifest")) {
+          res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        }
+      }
+    }));
     app.get("*", (_req, res) => {
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
       res.sendFile(import_path.default.join(distPath, "index.html"));
     });
   } else {
