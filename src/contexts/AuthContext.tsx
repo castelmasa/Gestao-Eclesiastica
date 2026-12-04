@@ -180,10 +180,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const SUPER_ADMINS = ['castelmasa@gmail.com', 'carlitocr047@gmail.com'];
 
+  const withTimeout = <T,>(promise: Promise<T>, ms = 5000, label = 'operação'): Promise<T> => {
+    return Promise.race([
+      promise,
+      new Promise<T>((_, reject) =>
+        setTimeout(() => reject(new Error(`Timeout (${ms}ms) em ${label}`)), ms)
+      ),
+    ]);
+  };
+
   useEffect(() => {
+    let isMounted = true;
     let docUnsubscribe: (() => void) | null = null;
 
+    // Fail-safe para nunca travar a tela inicial caso o Firebase demore ou fique offline
+    const loadingFailSafe = window.setTimeout(() => {
+      if (isMounted) {
+        setLoading(false);
+      }
+    }, 5000);
+
     const authUnsubscribe = onAuthStateChanged(auth, async (firebaseUser: FirebaseUser | null) => {
+      if (!isMounted) return;
       if (docUnsubscribe) {
         docUnsubscribe();
         docUnsubscribe = null;
@@ -197,36 +215,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const isManancialUser = userEmail === 'manancial7067@gmail.com';
           const now = new Date();
 
-          // 1. Verificar documento por UID
-          let userDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
+          // 1. Verificar documento por UID (com timeout para evitar travamento)
+          let userDoc = await withTimeout(getDoc(doc(db, 'users', firebaseUser.uid)), 5000, 'users.getDoc');
 
           // 2. Se não existir pelo UID atual, procurar por email para vincular contas (ex: Google Login vs Email/Senha)
           if (!userDoc.exists() && userEmail) {
             try {
               const q = query(collection(db, 'users'), where('email', '==', userEmail));
-              const qSnap = await getDocs(q);
+              const qSnap = await withTimeout(getDocs(q), 5000, 'users.getDocs');
               if (!qSnap.empty) {
                 const existingData = qSnap.docs[0].data();
                 // Copia/migra os dados do usuário com mesmo email para o UID atual autenticado
-                await setDoc(doc(db, 'users', firebaseUser.uid), {
-                  ...existingData,
-                  email: userEmail,
-                  name: existingData.name || firebaseUser.displayName || 'Usuário',
-                  updatedAt: now.toISOString()
-                }, { merge: true });
-                userDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
-              } else {
-                const sanitizedDocId = userEmail.replace(/[^a-zA-Z0-9]/g, "_");
-                const fallbackDoc = await getDoc(doc(db, 'users', `usr_${sanitizedDocId}`));
-                if (fallbackDoc.exists()) {
-                  const existingData = fallbackDoc.data();
-                  await setDoc(doc(db, 'users', firebaseUser.uid), {
+                await withTimeout(
+                  setDoc(doc(db, 'users', firebaseUser.uid), {
                     ...existingData,
                     email: userEmail,
                     name: existingData.name || firebaseUser.displayName || 'Usuário',
                     updatedAt: now.toISOString()
-                  }, { merge: true });
-                  userDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
+                  }, { merge: true }),
+                  5000,
+                  'users.migrateSetDoc'
+                );
+                userDoc = await withTimeout(getDoc(doc(db, 'users', firebaseUser.uid)), 5000, 'users.getDocAfterMigrate');
+              } else {
+                const sanitizedDocId = userEmail.replace(/[^a-zA-Z0-9]/g, "_");
+                const fallbackDoc = await withTimeout(
+                  getDoc(doc(db, 'users', `usr_${sanitizedDocId}`)),
+                  5000,
+                  'users.fallbackGetDoc'
+                );
+                if (fallbackDoc.exists()) {
+                  const existingData = fallbackDoc.data();
+                  await withTimeout(
+                    setDoc(doc(db, 'users', firebaseUser.uid), {
+                      ...existingData,
+                      email: userEmail,
+                      name: existingData.name || firebaseUser.displayName || 'Usuário',
+                      updatedAt: now.toISOString()
+                    }, { merge: true }),
+                    5000,
+                    'users.fallbackMigrateSetDoc'
+                  );
+                  userDoc = await withTimeout(getDoc(doc(db, 'users', firebaseUser.uid)), 5000, 'users.getDocAfterFallback');
                 }
               }
             } catch (queryErr) {
@@ -285,7 +315,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
             if (Object.keys(updates).length > 0) {
               try {
-                await updateDoc(doc(db, 'users', firebaseUser.uid), updates);
+                await withTimeout(updateDoc(doc(db, 'users', firebaseUser.uid), updates), 4000, 'users.updateDoc');
               } catch (updateError) {
                 console.warn("Não foi possível atualizar dados de acesso no Firestore:", updateError);
               }
@@ -390,7 +420,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               permissions: ROLE_PRESET_PERMISSIONS['Administrador']
             };
 
-            await setDoc(doc(db, 'users', firebaseUser.uid), newUser);
+            await withTimeout(setDoc(doc(db, 'users', firebaseUser.uid), newUser), 4000, 'users.provisionSuperAdmin');
 
             setUser({
               id: firebaseUser.uid,
@@ -459,10 +489,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setUser(null);
         }
       }
-      setLoading(false);
+      window.clearTimeout(loadingFailSafe);
+      if (isMounted) {
+        setLoading(false);
+      }
     });
 
     return () => {
+      isMounted = false;
+      window.clearTimeout(loadingFailSafe);
       authUnsubscribe();
       if (docUnsubscribe) docUnsubscribe();
     };
