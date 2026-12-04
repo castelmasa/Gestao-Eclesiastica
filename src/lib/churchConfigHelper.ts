@@ -156,21 +156,32 @@ export function getChurchLeadershipConfig(activeBranchId?: string, branchList: a
   const pastorName =
     (isSpecificBranch
       ? (branchSpecificConfig.pastorTitular?.trim() ||
+         branchSpecificConfig.pastorLocal?.trim() ||
          branchSpecificConfig.pastor?.trim() ||
          branchPastorFallback ||
          savedConfig.pastorTitular?.trim() ||
-         savedConfig.pastor?.trim())
-      : (savedConfig.pastorTitular?.trim() ||
+         savedConfig.pastorLocal?.trim() ||
          savedConfig.pastor?.trim() ||
+         savedConfig.pastorPresidente?.trim())
+      : (savedConfig.pastorTitular?.trim() ||
+         savedConfig.pastorLocal?.trim() ||
+         savedConfig.pastor?.trim() ||
+         savedConfig.pastorPresidente?.trim() ||
          branchObj?.pastor?.trim())) ||
     activeDefaults.pastorTitular;
 
   const pastorSig =
     branchSpecificConfig.pastorSignatureUrl ||
     branchSpecificConfig.pastorSignature ||
+    branchSpecificConfig.pastorLocalSignatureUrl ||
     savedConfig.pastorSignatureUrl ||
     savedConfig.pastorSignature ||
+    savedConfig.pastorLocalSignatureUrl ||
+    branchSpecificConfig.pastorPresidenteSignatureUrl ||
+    savedConfig.pastorPresidenteSignatureUrl ||
     mergedConfig.pastorSignatureUrl ||
+    mergedConfig.pastorLocalSignatureUrl ||
+    mergedConfig.pastorPresidenteSignatureUrl ||
     "";
 
   const tesoureiroName =
@@ -208,6 +219,8 @@ export function getChurchLeadershipConfig(activeBranchId?: string, branchList: a
     mergedConfig.secretaria?.trim() ||
     mergedConfig.secretaryName?.trim() ||
     savedConfig.secretario1?.trim() ||
+    mergedConfig.secretario2?.trim() ||
+    savedConfig.secretario2?.trim() ||
     activeDefaults.secretario1;
 
   const secretariaSig =
@@ -215,7 +228,11 @@ export function getChurchLeadershipConfig(activeBranchId?: string, branchList: a
     branchSpecificConfig.secretarySignatureUrl ||
     savedConfig.secretario1SignatureUrl ||
     savedConfig.secretarySignatureUrl ||
+    branchSpecificConfig.secretario2SignatureUrl ||
+    savedConfig.secretario2SignatureUrl ||
     mergedConfig.secretario1SignatureUrl ||
+    mergedConfig.secretarySignatureUrl ||
+    mergedConfig.secretario2SignatureUrl ||
     "";
 
   const churchName =

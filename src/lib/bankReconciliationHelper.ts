@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import { isIncomeTx, normalizeTxType, parseLocalDate } from "./financialUtils";
 
 export interface BankStatementTransaction {
   id: string; // FITID ou gerado
@@ -284,16 +285,16 @@ export function runBankReconciliation(
     // Critérios: Mesmo tipo, mesmo valor (diferença < 0.05) e data próxima (+- 3 dias)
     const match = churchTransactions.find((chTx) => {
       if (usedChurchTxIds.has(chTx.id)) return false;
-      if (chTx.type !== stmtTx.type) return false;
+      if (normalizeTxType(chTx.type) !== stmtTx.type) return false;
 
       const diffAmount = Math.abs(Number(chTx.amount || 0) - stmtTx.amount);
       if (diffAmount > 0.05) return false;
 
-      // Compara datas
-      if (chTx.date && stmtTx.date) {
-        const d1 = new Date(chTx.date).getTime();
-        const d2 = new Date(stmtTx.date).getTime();
-        const diffDays = Math.abs((d1 - d2) / (1000 * 60 * 60 * 24));
+      // Compara datas em horário local
+      const d1 = parseLocalDate(chTx.date);
+      const d2 = parseLocalDate(stmtTx.date);
+      if (d1 && d2) {
+        const diffDays = Math.abs((d1.getTime() - d2.getTime()) / (1000 * 60 * 60 * 24));
         if (diffDays <= 3) return true;
       }
       return false;
@@ -316,7 +317,7 @@ export function runBankReconciliation(
   const missingInBankItems: any[] = [];
 
   churchTransactions.forEach((chTx) => {
-    if (chTx.type === "entrada") totalChurchEntradas += Number(chTx.amount || 0);
+    if (isIncomeTx(chTx)) totalChurchEntradas += Number(chTx.amount || 0);
     else totalChurchSaidas += Number(chTx.amount || 0);
 
     if (!usedChurchTxIds.has(chTx.id)) {

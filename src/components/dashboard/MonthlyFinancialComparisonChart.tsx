@@ -32,6 +32,7 @@ import {
   BarChart3,
   Percent,
 } from "lucide-react"
+import { isExpenseTx, isIncomeTx, parseLocalDate } from "@/lib/financialUtils"
 
 interface MonthlyFinancialComparisonChartProps {
   transactions: any[]
@@ -72,8 +73,8 @@ export function MonthlyFinancialComparisonChart({
   const currentMonthTransactions = useMemo(() => {
     return transactions.filter((t) => {
       if (!t.date) return false
-      const d = t.date?.toDate ? t.date.toDate() : new Date(t.date)
-      if (isNaN(d.getTime())) return false
+      const d = parseLocalDate(t.date)
+      if (!d) return false
       return d.getMonth() === currentMonth && d.getFullYear() === currentYear
     })
   }, [transactions, currentMonth, currentYear])
@@ -124,11 +125,12 @@ export function MonthlyFinancialComparisonChart({
     ]
 
     currentMonthTransactions.forEach((t) => {
-      const d = t.date?.toDate ? t.date.toDate() : new Date(t.date)
+      const d = parseLocalDate(t.date)
+      if (!d) return
       const day = d.getDate()
       const val = Number(t.amount) || 0
-      const isIncome = t.type === "income" || t.type === "entrada"
-      const isExpense = t.type === "expense" || t.type === "saida"
+      const isIncome = isIncomeTx(t)
+      const isExpense = isExpenseTx(t)
 
       const targetWeek = weeks.find((w) => day >= w.range[0] && day <= w.range[1])
       if (targetWeek) {

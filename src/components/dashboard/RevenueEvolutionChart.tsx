@@ -28,6 +28,7 @@ import {
 import { matchesBranch } from "@/lib/branchUtils"
 import { useBranch } from "@/contexts/BranchContext"
 import { cn } from "@/lib/utils"
+import { isExpenseTx, isIncomeTx, isTitheCategory, parseLocalDate } from "@/lib/financialUtils"
 
 interface Transaction {
   id: string
@@ -85,16 +86,8 @@ export function RevenueEvolutionChart({
       }
 
       if (!t.date) return
-      let itemDate: Date
-      if (t.date.toDate) {
-        itemDate = t.date.toDate()
-      } else if (typeof t.date === "string") {
-        itemDate = new Date(t.date.includes("T") ? t.date : t.date + "T12:00:00")
-      } else {
-        itemDate = new Date(t.date)
-      }
-
-      if (isNaN(itemDate.getTime())) return
+      const itemDate = parseLocalDate(t.date)
+      if (!itemDate) return
 
       const tMonth = itemDate.getMonth()
       const tYear = itemDate.getFullYear()
@@ -102,13 +95,13 @@ export function RevenueEvolutionChart({
       const slot = result.find(r => r.monthIndex === tMonth && r.year === tYear)
       if (slot) {
         const val = Number(t.amount) || 0
-        const isIncome = t.type === "income" || t.type === "entrada"
-        const isExpense = t.type === "expense" || t.type === "saida"
+        const isIncome = isIncomeTx(t)
+        const isExpense = isExpenseTx(t)
 
         if (isIncome) {
           slot.receitas += val
           const cat = (t.category || "").toLowerCase()
-          if (cat.includes("dízimo") || cat.includes("dizimo")) {
+          if (isTitheCategory(t.category)) {
             slot.dizimos += val
           } else if (cat.includes("oferta")) {
             slot.ofertas += val

@@ -4,6 +4,7 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { getRegisteredChurchLogo, drawChurchLogoInPdf, isFallbackDefaultLogo } from "@/lib/churchLogoHelper";
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
+import { formatLocalDateBR, isIncomeTx } from "./financialUtils";
 
 export interface D3ExportMonthlyItem {
   monthIndex: number;
@@ -253,15 +254,10 @@ export function exportD3FinancialReportToExcel(options: D3ExportOptions) {
   if (transactions && transactions.length > 0) {
     const txHeaders = ["Data", "Tipo", "Categoria", "Descrição", "Valor (R$)", "Fornecedor / Favorecido", "Status", "Congregação"];
     const txRows = transactions.map((t) => {
-      let dateStr = "-";
-      if (t.date?.toDate) dateStr = t.date.toDate().toLocaleDateString("pt-BR");
-      else if (typeof t.date === "string") {
-        const d = new Date(t.date);
-        dateStr = !isNaN(d.getTime()) ? d.toLocaleDateString("pt-BR") : t.date;
-      }
+      const dateStr = formatLocalDateBR(t.date);
       return [
         dateStr,
-        t.type === "entrada" ? "Entrada" : "Saída",
+        isIncomeTx(t) ? "Entrada" : "Saída",
         t.category || "Geral",
         t.description || "-",
         t.amount,

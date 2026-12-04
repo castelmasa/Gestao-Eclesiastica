@@ -39,6 +39,15 @@ import {
   Brush,
   AlignLeft,
   AlignCenter,
+  AlignRight,
+  ArrowUp,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  Bold,
+  Italic,
+  Underline,
+  RefreshCw,
   Heart,
   GraduationCap,
   Shield,
@@ -58,7 +67,7 @@ import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
 import { getChurchLeadershipConfig, getResolvedReportChurchConfig } from "@/lib/churchConfigHelper";
 import { useBranch } from "@/contexts/BranchContext";
 import { auth, db } from "@/lib/firebase";
-import { collection, addDoc, setDoc, updateDoc, deleteDoc, doc, onSnapshot, isFirestoreWriteQuotaExhausted } from "@/lib/sandboxFirestore";
+import { collection, addDoc, setDoc, updateDoc, deleteDoc, getDoc, doc, onSnapshot, isFirestoreWriteQuotaExhausted } from "@/lib/sandboxFirestore";
 import {
   loadPersistedBgModels,
   savePersistedBgModels,
@@ -92,8 +101,24 @@ interface PerModelBgConfig {
   colorHex: string;
 }
 
+interface TextFormatFlags {
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+}
+
 interface CertificateStyleSnapshot {
-  headerLayout: "left_logo" | "center";
+  headerLayout: "left_logo" | "right_logo" | "center" | "bottom_logo";
+  logoAlign?: "left" | "center" | "right";
+  logoOffsetX?: number;
+  logoOffsetY?: number;
+  headerTextAlign?: "left" | "center" | "right";
+  headerTextOffsetX?: number;
+  headerTextOffsetY?: number;
+  showHeaderDivider?: boolean;
+  titleOffsetY?: number;
+  bodyOffsetY?: number;
+  signaturesOffsetY?: number;
   fontFamilyTitle: string;
   fontFamilyName: string;
   fontFamilyBody: string;
@@ -104,6 +129,13 @@ interface CertificateStyleSnapshot {
   fontSizeBody: number;
   fontSizeDetails: number;
   fontSizeSignatures: number;
+  fmtHeader?: TextFormatFlags;
+  fmtTitle?: TextFormatFlags;
+  fmtIntro?: TextFormatFlags;
+  fmtName?: TextFormatFlags;
+  fmtBody?: TextFormatFlags;
+  fmtVerse?: TextFormatFlags;
+  fmtSignatures?: TextFormatFlags;
   colorTitle: string;
   colorName: string;
   colorBody: string;
@@ -611,8 +643,18 @@ export function CertificadosCartasOficiaisModal({
   const [inputMode, setInputMode] = useState<"member" | "custom">("member");
   const [selectedMemberId, setSelectedMemberId] = useState<string>("none");
 
-  // Layout do Cabeçalho: padrão centralizado conforme solicitado ("center")
-  const [headerLayout, setHeaderLayout] = useState<"left_logo" | "center">("center");
+  // Layout e Posicionamento do Cabeçalho, Logo, Textos e Blocos
+  const [headerLayout, setHeaderLayout] = useState<"left_logo" | "right_logo" | "center" | "bottom_logo">("center");
+  const [logoAlign, setLogoAlign] = useState<"left" | "center" | "right">("center");
+  const [logoOffsetX, setLogoOffsetX] = useState<number>(0);
+  const [logoOffsetY, setLogoOffsetY] = useState<number>(0);
+  const [headerTextAlign, setHeaderTextAlign] = useState<"left" | "center" | "right">("center");
+  const [headerTextOffsetX, setHeaderTextOffsetX] = useState<number>(0);
+  const [headerTextOffsetY, setHeaderTextOffsetY] = useState<number>(0);
+  const [showHeaderDivider, setShowHeaderDivider] = useState<boolean>(true);
+  const [titleOffsetY, setTitleOffsetY] = useState<number>(0);
+  const [bodyOffsetY, setBodyOffsetY] = useState<number>(0);
+  const [signaturesOffsetY, setSignaturesOffsetY] = useState<number>(0);
 
   // Editable Header & Institutional Info
   const [churchHeaderName, setChurchHeaderName] = useState<string>("Igreja Evangélica Pentecostal O Brasil para Cristo");
@@ -697,8 +739,12 @@ export function CertificadosCartasOficiaisModal({
   const [secTitle, setSecTitle] = useState<string>("Secretário(a) Geral");
   const [secName, setSecName] = useState<string>("");
   const [secSignatureUrl, setSecSignatureUrl] = useState<string>("");
+  const [pastorParamSlot, setPastorParamSlot] = useState<"auto" | "titular" | "local" | "presidente" | "vice">("auto");
+  const [secParamSlot, setSecParamSlot] = useState<"auto" | "sec1" | "sec2" | "local" | "presidente">("auto");
+  const [firestoreParamConfig, setFirestoreParamConfig] = useState<Record<string, any> | null>(null);
+  const [syncingParams, setSyncingParams] = useState<boolean>(false);
 
-  // Typography & Styling Control State (tamanho configurável para todas as informações)
+  // Typography & Styling Control State (tamanho e formatação B/I/U configuráveis)
   const [fontFamilyTitle, setFontFamilyTitle] = useState<string>("'Cinzel', serif");
   const [fontFamilyName, setFontFamilyName] = useState<string>("'Great Vibes', cursive");
   const [fontFamilyBody, setFontFamilyBody] = useState<string>("'Times New Roman', Times, serif");
@@ -710,6 +756,14 @@ export function CertificadosCartasOficiaisModal({
   const [fontSizeBody, setFontSizeBody] = useState<number>(15);
   const [fontSizeDetails, setFontSizeDetails] = useState<number>(12);
   const [fontSizeSignatures, setFontSizeSignatures] = useState<number>(11);
+
+  const [fmtHeader, setFmtHeader] = useState<TextFormatFlags>({ bold: true, italic: false, underline: false });
+  const [fmtTitle, setFmtTitle] = useState<TextFormatFlags>({ bold: true, italic: false, underline: false });
+  const [fmtIntro, setFmtIntro] = useState<TextFormatFlags>({ bold: false, italic: true, underline: false });
+  const [fmtName, setFmtName] = useState<TextFormatFlags>({ bold: false, italic: false, underline: false });
+  const [fmtBody, setFmtBody] = useState<TextFormatFlags>({ bold: false, italic: false, underline: false });
+  const [fmtVerse, setFmtVerse] = useState<TextFormatFlags>({ bold: false, italic: true, underline: false });
+  const [fmtSignatures, setFmtSignatures] = useState<TextFormatFlags>({ bold: true, italic: false, underline: false });
 
   const [colorTitle, setColorTitle] = useState<string>("#92400E");
   const [colorName, setColorName] = useState<string>("#78350F");
@@ -867,26 +921,110 @@ export function CertificadosCartasOficiaisModal({
     };
   }, [isOpen]);
 
-  // Synchronize Signatures & Church Header from Parameters when modal opens or props/leadership changes
-  useEffect(() => {
-    if (!isOpen) return;
-
+  const buildMergedParamsPool = (cloudOverride?: Record<string, any> | null): Record<string, any> => {
     let globalRaw: any = {};
+    let branchRaw: any = {};
     try {
       const savedGlobal = localStorage.getItem("churchConfig");
       if (savedGlobal) globalRaw = JSON.parse(savedGlobal);
+      if (currentBranch && currentBranch !== "all" && currentBranch !== "sede") {
+        const savedBranch = localStorage.getItem(`churchConfig_${currentBranch}`);
+        if (savedBranch) branchRaw = JSON.parse(savedBranch);
+      }
     } catch {}
 
+    const mergeNonEmpty = (acc: Record<string, any>, src: any) => {
+      if (!src || typeof src !== "object") return;
+      for (const [k, v] of Object.entries(src)) {
+        if (v !== "" && v !== null && v !== undefined) {
+          acc[k] = v;
+        }
+      }
+    };
+
+    const pool: Record<string, any> = {};
+    mergeNonEmpty(pool, churchData);
+    mergeNonEmpty(pool, resolvedReportConfig);
+    mergeNonEmpty(pool, globalRaw);
+    mergeNonEmpty(pool, cloudOverride ?? firestoreParamConfig);
+    mergeNonEmpty(pool, branchRaw);
+    return pool;
+  };
+
+  const fetchChurchParamsFromFirestore = async (showFeedback = false) => {
+    setSyncingParams(true);
+    try {
+      const mergedCloud: Record<string, any> = {};
+      const mergeNonEmpty = (src: any) => {
+        if (!src || typeof src !== "object") return;
+        for (const [k, v] of Object.entries(src)) {
+          if (v !== "" && v !== null && v !== undefined) {
+            mergedCloud[k] = v;
+          }
+        }
+      };
+
+      const sedeSnap = await getDoc(doc(db, "church_config", "sede")).catch(() => null);
+      if (sedeSnap?.exists()) {
+        mergeNonEmpty(sedeSnap.data());
+      }
+      if (currentBranch && currentBranch !== "all" && currentBranch !== "sede") {
+        const branchSnap = await getDoc(doc(db, "church_config", currentBranch)).catch(() => null);
+        if (branchSnap?.exists()) {
+          mergeNonEmpty(branchSnap.data());
+        }
+      }
+
+      if (Object.keys(mergedCloud).length > 0) {
+        setFirestoreParamConfig(mergedCloud);
+        const cacheKey = currentBranch && currentBranch !== "all" && currentBranch !== "sede"
+          ? `churchConfig_${currentBranch}`
+          : "churchConfig";
+        try {
+          const existingRaw = localStorage.getItem(cacheKey);
+          const existing = existingRaw ? JSON.parse(existingRaw) : {};
+          localStorage.setItem(cacheKey, JSON.stringify({ ...existing, ...mergedCloud }));
+          window.dispatchEvent(new Event("churchConfigUpdated"));
+        } catch {}
+      }
+
+      if (showFeedback) {
+        const freshPool = buildMergedParamsPool(Object.keys(mergedCloud).length > 0 ? mergedCloud : firestoreParamConfig);
+        const hasAnySig = Boolean(
+          freshPool.pastorSignatureUrl ||
+          freshPool.pastorLocalSignatureUrl ||
+          freshPool.pastorPresidenteSignatureUrl ||
+          freshPool.secretario1SignatureUrl ||
+          freshPool.secretarySignatureUrl ||
+          freshPool.secretario2SignatureUrl ||
+          leadership.pastor.signatureUrl ||
+          leadership.secretaria.signatureUrl
+        );
+        if (hasAnySig) {
+          toast.success("Nomes e assinaturas atualizados a partir dos Parâmetros!");
+        } else {
+          toast.info("Dados de Parâmetros sincronizados (nenhuma imagem de assinatura cadastrada nos Parâmetros ainda).");
+        }
+      }
+    } finally {
+      setSyncingParams(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    void fetchChurchParamsFromFirestore(false);
+  }, [isOpen, currentBranch]);
+
+  // Synchronize Signatures & Church Header from Parameters when modal opens, Parâmetros changes, or slot changes
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const pool = buildMergedParamsPool();
     const activeBranchObj = branches.find(b => b.id === currentBranch);
     const branchLabel = (activeBranchObj?.name || activeBranchName || "").trim();
-    const rawNome = (resolvedReportConfig?.nome || churchData?.nome || leadership.church.name || "").trim();
-    const globalNome = (globalRaw?.nome || "").trim();
-    const cName =
-      rawNome && rawNome.toLowerCase() !== branchLabel.toLowerCase()
-        ? rawNome
-        : globalNome && globalNome.toLowerCase() !== branchLabel.toLowerCase()
-        ? globalNome
-        : rawNome || "Igreja Evangélica Pentecostal O Brasil para Cristo";
+    const rawNome = (pool.nome || resolvedReportConfig?.nome || churchData?.nome || leadership.church.name || "").trim();
+    const cName = rawNome || "Igreja Evangélica Pentecostal O Brasil para Cristo";
 
     const cBranch = branchLabel && branchLabel.toLowerCase() !== cName.toLowerCase() && branchLabel.toLowerCase() !== "all"
       ? branchLabel
@@ -894,11 +1032,11 @@ export function CertificadosCartasOficiaisModal({
 
     setChurchHeaderName(cName);
     setChurchHeaderBranch(cBranch);
-    setChurchCnpj(resolvedReportConfig?.cnpj || churchData?.cnpj || globalRaw?.cnpj || "");
-    setChurchAddress(resolvedReportConfig?.endereco || churchData?.endereco || globalRaw?.endereco || "");
-    setChurchBairro(resolvedReportConfig?.bairro || churchData?.bairro || globalRaw?.bairro || "");
-    const resolvedCity = resolvedReportConfig?.cidade || churchData?.cidade || globalRaw?.cidade || "";
-    const resolvedUf = resolvedReportConfig?.uf || churchData?.uf || globalRaw?.uf || "";
+    setChurchCnpj(pool.cnpj || "");
+    setChurchAddress(pool.endereco || "");
+    setChurchBairro(pool.bairro || "");
+    const resolvedCity = pool.cidade || "";
+    const resolvedUf = pool.uf || "";
     const fullCity = resolvedCity && resolvedUf && !resolvedCity.includes("/") && !resolvedCity.includes("-")
       ? `${resolvedCity} - ${resolvedUf}`
       : resolvedCity;
@@ -907,18 +1045,102 @@ export function CertificadosCartasOficiaisModal({
       setEventLocation(prev => (!prev || prev === "Sede da Igreja OBPC" ? fullCity : prev));
     }
 
-    // Load Pastor Info & Signature from Parameters
-    const pName = responsiblePastorName || resolvedReportConfig?.pastorTitular || churchData?.pastorName || churchData?.pastorTitular || leadership.pastor.name || "Pastor Presidente";
-    const pSig = resolvedReportConfig?.pastorSignatureUrl || churchData?.pastorSignatureUrl || churchData?.pastorSignatureDataUrl || churchData?.pastorSignature || leadership.pastor.signatureUrl || "";
+    const isGenericLabel = (val?: string) => {
+      const normalized = (val || "").trim().toLowerCase();
+      return !normalized || normalized === "pastor presidente" || normalized === "pastor presidente / titular" || normalized === "secretária geral" || normalized === "secretário(a) geral";
+    };
+
+    const cleanPropPastor = !isGenericLabel(responsiblePastorName) ? responsiblePastorName!.trim() : "";
+    const cleanPropSec = !isGenericLabel(secretaryName) ? secretaryName!.trim() : "";
+
+    // Resolve Pastor Info & Signature from Parâmetros according to selected slot
+    let pName = "";
+    let pSig = "";
+    if (pastorParamSlot === "titular") {
+      pName = pool.pastorTitular || leadership.pastor.name || cleanPropPastor || "Pastor Presidente";
+      pSig = pool.pastorSignatureUrl || pool.pastorSignature || leadership.pastor.signatureUrl || "";
+    } else if (pastorParamSlot === "local") {
+      pName = pool.pastorLocal || leadership.pastorLocal.name || pool.pastorTitular || cleanPropPastor || "Pastor Local";
+      pSig = pool.pastorLocalSignatureUrl || leadership.pastorLocal.signatureUrl || pool.pastorSignatureUrl || "";
+    } else if (pastorParamSlot === "presidente") {
+      pName = pool.pastorPresidente || leadership.pastorPresidente.name || pool.pastorTitular || cleanPropPastor || "Pastor Presidente";
+      pSig = pool.pastorPresidenteSignatureUrl || leadership.pastorPresidente.signatureUrl || pool.pastorSignatureUrl || "";
+    } else if (pastorParamSlot === "vice") {
+      pName = pool.vicePresidente || pool.pastorTitular || "Vice-Presidente";
+      pSig = pool.vicePresidenteSignatureUrl || "";
+    } else {
+      // Automático: busca prioritariamente nos Parâmetros (Titular > Local > Presidente > Props)
+      pName =
+        pool.pastorTitular?.trim() ||
+        leadership.pastor.name?.trim() ||
+        pool.pastorLocal?.trim() ||
+        leadership.pastorLocal.name?.trim() ||
+        pool.pastorPresidente?.trim() ||
+        leadership.pastorPresidente.name?.trim() ||
+        cleanPropPastor ||
+        "Pastor Presidente";
+      pSig =
+        pool.pastorSignatureUrl ||
+        pool.pastorSignature ||
+        pool.pastorSignatureDataUrl ||
+        leadership.pastor.signatureUrl ||
+        pool.pastorLocalSignatureUrl ||
+        leadership.pastorLocal.signatureUrl ||
+        pool.pastorPresidenteSignatureUrl ||
+        leadership.pastorPresidente.signatureUrl ||
+        "";
+    }
     setPastorName(pName);
     setPastorSignatureUrl(pSig);
 
-    // Load Secretary Info & Signature from Parameters
-    const sName = secretaryName || resolvedReportConfig?.secretario1 || churchData?.secretaryName || churchData?.secretario1 || leadership.secretaria.name || "Secretaria Geral";
-    const sSig = resolvedReportConfig?.secretario1SignatureUrl || churchData?.secretarySignatureUrl || churchData?.secretarySignatureDataUrl || churchData?.secretario1SignatureUrl || leadership.secretaria.signatureUrl || "";
+    // Resolve Secretary Info & Signature from Parâmetros according to selected slot
+    let sName = "";
+    let sSig = "";
+    if (secParamSlot === "sec1") {
+      sName = pool.secretario1 || leadership.secretaria.name || cleanPropSec || "Secretário(a) Geral";
+      sSig = pool.secretario1SignatureUrl || pool.secretarySignatureUrl || pool.secretarySignatureDataUrl || leadership.secretaria.signatureUrl || "";
+    } else if (secParamSlot === "sec2") {
+      sName = pool.secretario2 || pool.secretario1 || cleanPropSec || "2º Secretário(a)";
+      sSig = pool.secretario2SignatureUrl || "";
+    } else if (secParamSlot === "local") {
+      sName = pool.pastorLocal || leadership.pastorLocal.name || "Pastor Local";
+      sSig = pool.pastorLocalSignatureUrl || leadership.pastorLocal.signatureUrl || "";
+    } else if (secParamSlot === "presidente") {
+      sName = pool.pastorPresidente || leadership.pastorPresidente.name || "Pastor Presidente";
+      sSig = pool.pastorPresidenteSignatureUrl || leadership.pastorPresidente.signatureUrl || "";
+    } else {
+      // Automático: busca prioritariamente nos Parâmetros (1º Secretário > 2º Secretário > Props)
+      sName =
+        pool.secretario1?.trim() ||
+        leadership.secretaria.name?.trim() ||
+        pool.secretario2?.trim() ||
+        cleanPropSec ||
+        "Secretário(a) Geral";
+      sSig =
+        pool.secretario1SignatureUrl ||
+        pool.secretarySignatureUrl ||
+        pool.secretarySignatureDataUrl ||
+        leadership.secretaria.signatureUrl ||
+        pool.secretario2SignatureUrl ||
+        "";
+    }
     setSecName(sName);
     setSecSignatureUrl(sSig);
-  }, [isOpen, churchData, activeBranchName, responsiblePastorName, secretaryName, leadership, resolvedReportConfig, branches, currentBranch]);
+  }, [
+    isOpen,
+    churchData,
+    activeBranchName,
+    responsiblePastorName,
+    secretaryName,
+    leadership,
+    resolvedReportConfig,
+    branches,
+    currentBranch,
+    configVersion,
+    firestoreParamConfig,
+    pastorParamSlot,
+    secParamSlot,
+  ]);
 
   // Sincroniza Histórico de Certificados Emitidos e Modelos Favoritos no Firestore
   useEffect(() => {
@@ -1703,9 +1925,19 @@ export function CertificadosCartasOficiaisModal({
     }
   };
 
-  // Snapshot completo de fontes, cores, fundo, bordas e selo
+  // Snapshot completo de fontes, formatação, posicionamento, cores, fundo, bordas e selo
   const buildStyleSnapshot = (): CertificateStyleSnapshot => ({
     headerLayout,
+    logoAlign,
+    logoOffsetX,
+    logoOffsetY,
+    headerTextAlign,
+    headerTextOffsetX,
+    headerTextOffsetY,
+    showHeaderDivider,
+    titleOffsetY,
+    bodyOffsetY,
+    signaturesOffsetY,
     fontFamilyTitle,
     fontFamilyName,
     fontFamilyBody,
@@ -1716,6 +1948,13 @@ export function CertificadosCartasOficiaisModal({
     fontSizeBody,
     fontSizeDetails,
     fontSizeSignatures,
+    fmtHeader,
+    fmtTitle,
+    fmtIntro,
+    fmtName,
+    fmtBody,
+    fmtVerse,
+    fmtSignatures,
     colorTitle,
     colorName,
     colorBody,
@@ -1748,6 +1987,16 @@ export function CertificadosCartasOficiaisModal({
   const applyStyleSnapshot = (style?: CertificateStyleSnapshot) => {
     if (!style) return;
     setHeaderLayout(style.headerLayout || "center");
+    setLogoAlign(style.logoAlign || "center");
+    setLogoOffsetX(style.logoOffsetX ?? 0);
+    setLogoOffsetY(style.logoOffsetY ?? 0);
+    setHeaderTextAlign(style.headerTextAlign || (style.headerLayout === "left_logo" ? "left" : "center"));
+    setHeaderTextOffsetX(style.headerTextOffsetX ?? 0);
+    setHeaderTextOffsetY(style.headerTextOffsetY ?? 0);
+    setShowHeaderDivider(style.showHeaderDivider ?? true);
+    setTitleOffsetY(style.titleOffsetY ?? 0);
+    setBodyOffsetY(style.bodyOffsetY ?? 0);
+    setSignaturesOffsetY(style.signaturesOffsetY ?? 0);
     setFontFamilyTitle(style.fontFamilyTitle || "'Cinzel', serif");
     setFontFamilyName(style.fontFamilyName || "'Great Vibes', cursive");
     setFontFamilyBody(style.fontFamilyBody || "'Times New Roman', Times, serif");
@@ -1758,6 +2007,13 @@ export function CertificadosCartasOficiaisModal({
     setFontSizeBody(style.fontSizeBody || 15);
     setFontSizeDetails(style.fontSizeDetails || 12);
     setFontSizeSignatures(style.fontSizeSignatures || 11);
+    setFmtHeader(style.fmtHeader || { bold: true, italic: false, underline: false });
+    setFmtTitle(style.fmtTitle || { bold: true, italic: false, underline: false });
+    setFmtIntro(style.fmtIntro || { bold: false, italic: true, underline: false });
+    setFmtName(style.fmtName || { bold: false, italic: false, underline: false });
+    setFmtBody(style.fmtBody || { bold: false, italic: false, underline: false });
+    setFmtVerse(style.fmtVerse || { bold: false, italic: true, underline: false });
+    setFmtSignatures(style.fmtSignatures || { bold: true, italic: false, underline: false });
     setColorTitle(style.colorTitle || "#92400E");
     setColorName(style.colorName || "#78350F");
     setColorBody(style.colorBody || "#1F2937");
@@ -2199,6 +2455,69 @@ export function CertificadosCartasOficiaisModal({
 
   const effectiveLogoUrl = removeLogoBg && processedLogoUrl ? processedLogoUrl : logoUrl;
 
+  const getFmtCss = (flags: TextFormatFlags): React.CSSProperties => ({
+    fontWeight: flags.bold ? 700 : 400,
+    fontStyle: flags.italic ? "italic" : "normal",
+    textDecoration: flags.underline ? "underline" : "none",
+  });
+
+  const renderFmtButtons = (
+    flags: TextFormatFlags,
+    setter: React.Dispatch<React.SetStateAction<TextFormatFlags>>
+  ) => (
+    <div className="inline-flex items-center gap-0.5 bg-slate-100 dark:bg-slate-900 p-0.5 rounded-md border shrink-0">
+      <button
+        type="button"
+        onClick={() => setter((prev) => ({ ...prev, bold: !prev.bold }))}
+        title="Negrito"
+        className={`h-5 w-5 rounded flex items-center justify-center transition-colors ${
+          flags.bold
+            ? "bg-amber-600 text-white shadow-2xs"
+            : "text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
+        }`}
+      >
+        <Bold className="w-3 h-3" />
+      </button>
+      <button
+        type="button"
+        onClick={() => setter((prev) => ({ ...prev, italic: !prev.italic }))}
+        title="Itálico"
+        className={`h-5 w-5 rounded flex items-center justify-center transition-colors ${
+          flags.italic
+            ? "bg-amber-600 text-white shadow-2xs"
+            : "text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
+        }`}
+      >
+        <Italic className="w-3 h-3" />
+      </button>
+      <button
+        type="button"
+        onClick={() => setter((prev) => ({ ...prev, underline: !prev.underline }))}
+        title="Sublinhado"
+        className={`h-5 w-5 rounded flex items-center justify-center transition-colors ${
+          flags.underline
+            ? "bg-amber-600 text-white shadow-2xs"
+            : "text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
+        }`}
+      >
+        <Underline className="w-3 h-3" />
+      </button>
+    </div>
+  );
+
+  const resetAllPositions = () => {
+    setLogoAlign("center");
+    setLogoOffsetX(0);
+    setLogoOffsetY(0);
+    setHeaderTextAlign(headerLayout === "left_logo" ? "left" : headerLayout === "right_logo" ? "right" : "center");
+    setHeaderTextOffsetX(0);
+    setHeaderTextOffsetY(0);
+    setTitleOffsetY(0);
+    setBodyOffsetY(0);
+    setSignaturesOffsetY(0);
+    toast.success("Posições restauradas ao padrão!");
+  };
+
   const effectiveFilenameCandidate =
     docType === "casamento" && spouseName.trim()
       ? `${candidateName}_e_${spouseName}`
@@ -2469,38 +2788,240 @@ export function CertificadosCartasOficiaisModal({
                 </div>
 
                 {/* Campos do Cabeçalho e Título Editáveis */}
-                <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2">
-                  <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1 border-b pb-1">
-                    <Sliders className="w-3.5 h-3.5 text-amber-600" />
-                    Títulos & Cabeçalho Editáveis:
-                  </Label>
+                <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2.5">
+                  <div className="flex items-center justify-between border-b pb-1">
+                    <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1">
+                      <Sliders className="w-3.5 h-3.5 text-amber-600" />
+                      Títulos, Cabeçalho &amp; Posição:
+                    </Label>
+                    {(logoOffsetX !== 0 || logoOffsetY !== 0 || headerTextOffsetX !== 0 || headerTextOffsetY !== 0 || titleOffsetY !== 0 || bodyOffsetY !== 0 || signaturesOffsetY !== 0) && (
+                      <button
+                        type="button"
+                        onClick={resetAllPositions}
+                        className="text-[9.5px] font-bold text-amber-700 hover:underline flex items-center gap-0.5"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" /> Zerar posições
+                      </button>
+                    )}
+                  </div>
 
-                  {/* Disposição do Cabeçalho (Centralizado vs Logo à Esquerda) */}
-                  <div className="space-y-1">
-                    <Label className="text-[10px] text-muted-foreground font-semibold">Alinhamento do Cabeçalho:</Label>
-                    <div className="grid grid-cols-2 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setHeaderLayout("center")}
-                        className={`py-1.5 px-2 rounded text-xs font-bold border transition-all flex items-center gap-1.5 ${
-                          headerLayout === "center"
-                            ? "bg-amber-600 text-white border-amber-700 shadow-2xs"
-                            : "bg-background hover:bg-muted text-slate-700 dark:text-slate-300"
-                        }`}
-                      >
-                        <AlignCenter className="w-3.5 h-3.5" /> Centralizado
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setHeaderLayout("left_logo")}
-                        className={`py-1.5 px-2 rounded text-xs font-bold border transition-all flex items-center gap-1.5 ${
-                          headerLayout === "left_logo"
-                            ? "bg-amber-600 text-white border-amber-700 shadow-2xs"
-                            : "bg-background hover:bg-muted text-slate-700 dark:text-slate-300"
-                        }`}
-                      >
-                        <AlignLeft className="w-3.5 h-3.5" /> Logo à Esquerda
-                      </button>
+                  {/* Posição da Logo no Cabeçalho */}
+                  <div className="space-y-1.5">
+                    <Label className="text-[10px] text-muted-foreground font-semibold">Posição da Logo e Textos:</Label>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                      {[
+                        { id: "center", label: "Logo Acima", icon: AlignCenter },
+                        { id: "left_logo", label: "Logo Esquerda", icon: AlignLeft },
+                        { id: "right_logo", label: "Logo Direita", icon: AlignRight },
+                        { id: "bottom_logo", label: "Logo Abaixo", icon: ArrowDown },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setHeaderLayout(opt.id as any);
+                            if (opt.id === "left_logo") setHeaderTextAlign("left");
+                            else if (opt.id === "right_logo") setHeaderTextAlign("right");
+                            else setHeaderTextAlign("center");
+                          }}
+                          className={`py-1 px-1.5 rounded text-[10px] font-bold border transition-all flex items-center justify-center gap-1 ${
+                            headerLayout === opt.id
+                              ? "bg-amber-600 text-white border-amber-700 shadow-2xs"
+                              : "bg-background hover:bg-muted text-slate-700 dark:text-slate-300"
+                          }`}
+                        >
+                          <opt.icon className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Ajuste Fino da Logo (Alinhamento + Tamanho + Pra cima / Pra baixo + Esquerda / Direita) */}
+                  <div className="rounded-lg border bg-amber-50/40 dark:bg-slate-900/60 p-2 space-y-2">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-bold text-slate-800 dark:text-slate-200">
+                        Ajustar Posição e Tamanho da Logo:
+                      </span>
+                      {(headerLayout === "center" || headerLayout === "bottom_logo") && (
+                        <div className="inline-flex items-center gap-0.5 bg-white dark:bg-slate-800 p-0.5 rounded border">
+                          {(["left", "center", "right"] as const).map((al) => (
+                            <button
+                              key={al}
+                              type="button"
+                              onClick={() => setLogoAlign(al)}
+                              title={`Alinhar logo à ${al === "left" ? "esquerda" : al === "right" ? "direita" : "centro"}`}
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                logoAlign === al ? "bg-amber-600 text-white" : "text-slate-600 dark:text-slate-300 hover:bg-muted"
+                              }`}
+                            >
+                              {al === "left" ? "Esq" : al === "center" ? "Centro" : "Dir"}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Tamanho da Logo */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[9.5px] font-semibold text-muted-foreground">
+                        <span>Tamanho da Logo: {headerLogoSize}px</span>
+                        <div className="flex items-center gap-0.5">
+                          <button type="button" onClick={() => setHeaderLogoSize(v => Math.max(24, v - 4))} className="px-1.5 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted font-bold" title="Diminuir logo">-</button>
+                          <button type="button" onClick={() => setHeaderLogoSize(v => Math.min(220, v + 4))} className="px-1.5 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted font-bold" title="Aumentar logo">+</button>
+                          {headerLogoSize !== 60 && <button type="button" onClick={() => setHeaderLogoSize(60)} className="px-1 text-[9px] font-bold text-amber-700" title="Restaurar tamanho padrão (60px)">Padrão</button>}
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min="24"
+                        max="220"
+                        step="2"
+                        value={headerLogoSize}
+                        onChange={(e) => setHeaderLogoSize(Number(e.target.value))}
+                        className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[9.5px] font-semibold text-muted-foreground">
+                          <span>Vertical (↑ ↓): {logoOffsetY > 0 ? `+${logoOffsetY}` : logoOffsetY}px</span>
+                          <div className="flex items-center gap-0.5">
+                            <button type="button" onClick={() => setLogoOffsetY(v => Math.max(-80, v - 4))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted" title="Subir logo"><ArrowUp className="w-2.5 h-2.5" /></button>
+                            <button type="button" onClick={() => setLogoOffsetY(v => Math.min(180, v + 4))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted" title="Descer logo"><ArrowDown className="w-2.5 h-2.5" /></button>
+                            {logoOffsetY !== 0 && <button type="button" onClick={() => setLogoOffsetY(0)} className="px-1 text-[9px] font-bold text-amber-700">0</button>}
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min="-80"
+                          max="180"
+                          step="2"
+                          value={logoOffsetY}
+                          onChange={(e) => setLogoOffsetY(Number(e.target.value))}
+                          className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[9.5px] font-semibold text-muted-foreground">
+                          <span>Horizontal (← →): {logoOffsetX > 0 ? `+${logoOffsetX}` : logoOffsetX}px</span>
+                          <div className="flex items-center gap-0.5">
+                            <button type="button" onClick={() => setLogoOffsetX(v => Math.max(-320, v - 8))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted" title="Mover para esquerda"><ArrowLeft className="w-2.5 h-2.5" /></button>
+                            <button type="button" onClick={() => setLogoOffsetX(v => Math.min(320, v + 8))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted" title="Mover para direita"><ArrowRight className="w-2.5 h-2.5" /></button>
+                            {logoOffsetX !== 0 && <button type="button" onClick={() => setLogoOffsetX(0)} className="px-1 text-[9px] font-bold text-amber-700">0</button>}
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min="-320"
+                          max="320"
+                          step="4"
+                          value={logoOffsetX}
+                          onChange={(e) => setLogoOffsetX(Number(e.target.value))}
+                          className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Ajuste Fino dos Textos abaixo da Logo (Alinhamento + Pra cima / Pra baixo + Esquerda / Direita) */}
+                  <div className="rounded-lg border bg-slate-50 dark:bg-slate-900/60 p-2 space-y-2">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-bold text-slate-800 dark:text-slate-200">
+                        Textos do Cabeçalho (CNPJ, Igreja, End.):
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {renderFmtButtons(fmtHeader, setFmtHeader)}
+                        <div className="inline-flex items-center gap-0.5 bg-white dark:bg-slate-800 p-0.5 rounded border">
+                          {(["left", "center", "right"] as const).map((al) => (
+                            <button
+                              key={al}
+                              type="button"
+                              onClick={() => setHeaderTextAlign(al)}
+                              title={`Alinhar textos à ${al === "left" ? "esquerda" : al === "right" ? "direita" : "centro"}`}
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                headerTextAlign === al ? "bg-amber-600 text-white" : "text-slate-600 dark:text-slate-300 hover:bg-muted"
+                              }`}
+                            >
+                              {al === "left" ? "Esq" : al === "center" ? "Centro" : "Dir"}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[9.5px] font-semibold text-muted-foreground">
+                          <span>Vertical (↑ ↓): {headerTextOffsetY > 0 ? `+${headerTextOffsetY}` : headerTextOffsetY}px</span>
+                          <div className="flex items-center gap-0.5">
+                            <button type="button" onClick={() => setHeaderTextOffsetY(v => Math.max(-80, v - 4))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted" title="Subir textos"><ArrowUp className="w-2.5 h-2.5" /></button>
+                            <button type="button" onClick={() => setHeaderTextOffsetY(v => Math.min(180, v + 4))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted" title="Descer textos"><ArrowDown className="w-2.5 h-2.5" /></button>
+                            {headerTextOffsetY !== 0 && <button type="button" onClick={() => setHeaderTextOffsetY(0)} className="px-1 text-[9px] font-bold text-amber-700">0</button>}
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min="-80"
+                          max="180"
+                          step="2"
+                          value={headerTextOffsetY}
+                          onChange={(e) => setHeaderTextOffsetY(Number(e.target.value))}
+                          className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[9.5px] font-semibold text-muted-foreground">
+                          <span>Horizontal (← →): {headerTextOffsetX > 0 ? `+${headerTextOffsetX}` : headerTextOffsetX}px</span>
+                          <div className="flex items-center gap-0.5">
+                            <button type="button" onClick={() => setHeaderTextOffsetX(v => Math.max(-320, v - 8))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted" title="Mover para esquerda"><ArrowLeft className="w-2.5 h-2.5" /></button>
+                            <button type="button" onClick={() => setHeaderTextOffsetX(v => Math.min(320, v + 8))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted" title="Mover para direita"><ArrowRight className="w-2.5 h-2.5" /></button>
+                            {headerTextOffsetX !== 0 && <button type="button" onClick={() => setHeaderTextOffsetX(0)} className="px-1 text-[9px] font-bold text-amber-700">0</button>}
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min="-320"
+                          max="320"
+                          step="4"
+                          value={headerTextOffsetX}
+                          onChange={(e) => setHeaderTextOffsetX(Number(e.target.value))}
+                          className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Ajuste Vertical Rápido de Título, Corpo e Assinaturas */}
+                    <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-slate-200/80 dark:border-slate-700/60">
+                      <div className="space-y-0.5">
+                        <span className="text-[9px] font-semibold text-muted-foreground block">Título (↑↓): {titleOffsetY}px</span>
+                        <div className="flex items-center gap-0.5">
+                          <button type="button" onClick={() => setTitleOffsetY(v => Math.max(-60, v - 4))} className="flex-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted flex justify-center"><ArrowUp className="w-2.5 h-2.5" /></button>
+                          <button type="button" onClick={() => setTitleOffsetY(v => Math.min(140, v + 4))} className="flex-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted flex justify-center"><ArrowDown className="w-2.5 h-2.5" /></button>
+                        </div>
+                      </div>
+                      <div className="space-y-0.5">
+                        <span className="text-[9px] font-semibold text-muted-foreground block">Corpo (↑↓): {bodyOffsetY}px</span>
+                        <div className="flex items-center gap-0.5">
+                          <button type="button" onClick={() => setBodyOffsetY(v => Math.max(-80, v - 4))} className="flex-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted flex justify-center"><ArrowUp className="w-2.5 h-2.5" /></button>
+                          <button type="button" onClick={() => setBodyOffsetY(v => Math.min(120, v + 4))} className="flex-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted flex justify-center"><ArrowDown className="w-2.5 h-2.5" /></button>
+                        </div>
+                      </div>
+                      <div className="space-y-0.5">
+                        <span className="text-[9px] font-semibold text-muted-foreground block">Assin. (↑↓): {signaturesOffsetY}px</span>
+                        <div className="flex items-center gap-0.5">
+                          <button type="button" onClick={() => setSignaturesOffsetY(v => Math.max(-80, v - 4))} className="flex-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted flex justify-center"><ArrowUp className="w-2.5 h-2.5" /></button>
+                          <button type="button" onClick={() => setSignaturesOffsetY(v => Math.min(60, v + 4))} className="flex-1 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted flex justify-center"><ArrowDown className="w-2.5 h-2.5" /></button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-[9.5px] font-semibold text-muted-foreground">Exibir linha divisória abaixo do cabeçalho</span>
+                      <Switch checked={showHeaderDivider} onCheckedChange={setShowHeaderDivider} className="scale-75" />
                     </div>
                   </div>
 
@@ -2565,7 +3086,10 @@ export function CertificadosCartasOficiaisModal({
                   </div>
 
                   <div className="space-y-1">
-                    <Label className="text-[10px] text-muted-foreground font-semibold">Título Principal do Certificado:</Label>
+                    <div className="flex items-center justify-between gap-1">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">Título Principal do Certificado:</Label>
+                      {renderFmtButtons(fmtTitle, setFmtTitle)}
+                    </div>
                     <Input
                       value={customTitle}
                       onChange={(e) => setCustomTitle(e.target.value)}
@@ -2574,7 +3098,10 @@ export function CertificadosCartasOficiaisModal({
                   </div>
 
                   <div className="space-y-1">
-                    <Label className="text-[10px] text-muted-foreground font-semibold">Frase de Introdução / Concessão:</Label>
+                    <div className="flex items-center justify-between gap-1">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">Frase de Introdução / Concessão:</Label>
+                      {renderFmtButtons(fmtIntro, setFmtIntro)}
+                    </div>
                     <Input
                       value={introPhrase}
                       onChange={(e) => setIntroPhrase(e.target.value)}
@@ -2597,31 +3124,40 @@ export function CertificadosCartasOficiaisModal({
                   </Label>
 
                   {docType === "casamento" ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div className="space-y-1">
-                        <Label className="text-[10px] text-muted-foreground font-semibold">1º Cônjuge / Noivo(a):</Label>
-                        <Input
-                          value={candidateName}
-                          onChange={(e) => setCandidateName(e.target.value)}
-                          placeholder="Nome do(a) 1º cônjuge"
-                          className="h-8 text-xs font-bold"
-                        />
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">Nomes do Casal:</Label>
+                        {renderFmtButtons(fmtName, setFmtName)}
                       </div>
-                      <div className="space-y-1">
-                        <Label className="text-[10px] text-muted-foreground font-semibold">2º Cônjuge / Noiva(o):</Label>
-                        <Input
-                          value={spouseName}
-                          onChange={(e) => setSpouseName(e.target.value)}
-                          placeholder="Nome do(a) 2º cônjuge"
-                          className="h-8 text-xs font-bold"
-                        />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <Label className="text-[10px] text-muted-foreground font-semibold">1º Cônjuge / Noivo(a):</Label>
+                          <Input
+                            value={candidateName}
+                            onChange={(e) => setCandidateName(e.target.value)}
+                            placeholder="Nome do(a) 1º cônjuge"
+                            className="h-8 text-xs font-bold"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[10px] text-muted-foreground font-semibold">2º Cônjuge / Noiva(o):</Label>
+                          <Input
+                            value={spouseName}
+                            onChange={(e) => setSpouseName(e.target.value)}
+                            placeholder="Nome do(a) 2º cônjuge"
+                            className="h-8 text-xs font-bold"
+                          />
+                        </div>
                       </div>
                     </div>
                   ) : (
                     <div className="space-y-1">
-                      <Label className="text-[10px] text-muted-foreground font-semibold">
-                        {docType === "curso" ? "Nome Completo do Aluno(a):" : "Nome Completo do Candidato(a):"}
-                      </Label>
+                      <div className="flex items-center justify-between gap-1">
+                        <Label className="text-[10px] text-muted-foreground font-semibold">
+                          {docType === "curso" ? "Nome Completo do Aluno(a):" : "Nome Completo do Candidato(a):"}
+                        </Label>
+                        {renderFmtButtons(fmtName, setFmtName)}
+                      </div>
                       <Input
                         value={candidateName}
                         onChange={(e) => setCandidateName(e.target.value)}
@@ -2765,7 +3301,10 @@ export function CertificadosCartasOficiaisModal({
                   </div>
 
                   <div className="space-y-1">
-                    <Label className="text-[10px] text-muted-foreground font-semibold">Versículo Bíblico Destaque:</Label>
+                    <div className="flex items-center justify-between gap-1">
+                      <Label className="text-[10px] text-muted-foreground font-semibold">Versículo Bíblico Destaque:</Label>
+                      {renderFmtButtons(fmtVerse, setFmtVerse)}
+                    </div>
                     <Input
                       value={customVerse}
                       onChange={(e) => setCustomVerse(e.target.value)}
@@ -2774,20 +3313,23 @@ export function CertificadosCartasOficiaisModal({
                   </div>
 
                   <div className="space-y-1">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-1">
                       <Label className="text-[10px] text-muted-foreground font-semibold">Texto do Corpo do Certificado:</Label>
-                      {hasManualBodyEdit && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setHasManualBodyEdit(false);
-                            setCustomText(buildDefaultBodyText(docType, eventDate, candidateBirthDate, candidateRole, courseName, courseHours));
-                          }}
-                          className="text-[9.5px] font-bold text-amber-700 hover:underline flex items-center gap-0.5"
-                        >
-                          <RotateCcw className="w-2.5 h-2.5" /> Restaurar c/ datas
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {renderFmtButtons(fmtBody, setFmtBody)}
+                        {hasManualBodyEdit && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHasManualBodyEdit(false);
+                              setCustomText(buildDefaultBodyText(docType, eventDate, candidateBirthDate, candidateRole, courseName, courseHours));
+                            }}
+                            className="text-[9.5px] font-bold text-amber-700 hover:underline flex items-center gap-0.5"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" /> Restaurar c/ datas
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <Textarea
                       value={customText}
@@ -2803,15 +3345,25 @@ export function CertificadosCartasOficiaisModal({
 
                 {/* Assinaturas Pastor e Secretário Vindas Direto dos Parâmetros */}
                 <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2.5">
-                  <div className="flex items-center justify-between border-b pb-1">
+                  <div className="flex items-center justify-between border-b pb-1 gap-1.5 flex-wrap">
                     <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1">
                       <Stamp className="w-3.5 h-3.5 text-amber-600" />
                       Assinantes Oficiais (Parâmetros):
                     </Label>
-                    <Badge variant="outline" className="text-[9px] bg-emerald-50 text-emerald-800 border-emerald-300 font-bold">
-                      <CheckCircle2 className="w-2.5 h-2.5 mr-1 text-emerald-600" />
-                      Sincronizado
-                    </Badge>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={syncingParams}
+                        onClick={() => void fetchChurchParamsFromFirestore(true)}
+                        className="h-6 px-2 text-[9.5px] font-bold border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100"
+                        title="Buscar novamente nomes e assinaturas salvos nos Parâmetros"
+                      >
+                        <RefreshCw className={`w-2.5 h-2.5 mr-1 ${syncingParams ? "animate-spin" : ""}`} />
+                        Buscar de Parâmetros
+                      </Button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -2821,6 +3373,19 @@ export function CertificadosCartasOficiaisModal({
                         1º Assinante (Pastor)
                       </span>
                       <div className="space-y-1">
+                        <Label className="text-[9px] text-muted-foreground font-semibold">Origem nos Parâmetros:</Label>
+                        <Select value={pastorParamSlot} onValueChange={(v: any) => setPastorParamSlot(v)}>
+                          <SelectTrigger className="h-6 text-[10px] font-semibold bg-white dark:bg-slate-800">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="auto">Automático (Parâmetros)</SelectItem>
+                            <SelectItem value="titular">Pastor Titular</SelectItem>
+                            <SelectItem value="local">Pastor Local</SelectItem>
+                            <SelectItem value="presidente">Pastor Presidente</SelectItem>
+                            <SelectItem value="vice">Vice-Presidente</SelectItem>
+                          </SelectContent>
+                        </Select>
                         <Label className="text-[9px] text-muted-foreground font-semibold">Título:</Label>
                         <Input
                           value={pastorTitle}
@@ -2843,7 +3408,7 @@ export function CertificadosCartasOficiaisModal({
                         {pastorSignatureUrl ? (
                           <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 p-1 rounded border">
                             <img src={pastorSignatureUrl} alt="Assinatura Pastor" className="h-6 w-auto object-contain max-w-[80px]" />
-                            <span className="text-[9px] text-emerald-600 font-bold">✓ Ativa</span>
+                            <span className="text-[9px] text-emerald-600 font-bold">✓ Parâmetros</span>
                           </div>
                         ) : (
                           <div className="text-[9px] text-amber-700 font-medium italic">
@@ -2864,7 +3429,7 @@ export function CertificadosCartasOficiaisModal({
                           onClick={() => pastorSigInputRef.current?.click()}
                           className="h-6 w-full text-[9.5px] mt-1 font-bold text-amber-700 hover:bg-amber-50"
                         >
-                          <Upload className="w-2.5 h-2.5 mr-1" /> Trocar Assinatura
+                          <Upload className="w-2.5 h-2.5 mr-1" /> Trocar Manualmente
                         </Button>
                       </div>
                     </div>
@@ -2875,6 +3440,19 @@ export function CertificadosCartasOficiaisModal({
                         2º Assinante (Secretária)
                       </span>
                       <div className="space-y-1">
+                        <Label className="text-[9px] text-muted-foreground font-semibold">Origem nos Parâmetros:</Label>
+                        <Select value={secParamSlot} onValueChange={(v: any) => setSecParamSlot(v)}>
+                          <SelectTrigger className="h-6 text-[10px] font-semibold bg-white dark:bg-slate-800">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="auto">Automático (Parâmetros)</SelectItem>
+                            <SelectItem value="sec1">1º Secretário(a)</SelectItem>
+                            <SelectItem value="sec2">2º Secretário(a)</SelectItem>
+                            <SelectItem value="local">Pastor Local</SelectItem>
+                            <SelectItem value="presidente">Pastor Presidente</SelectItem>
+                          </SelectContent>
+                        </Select>
                         <Label className="text-[9px] text-muted-foreground font-semibold">Título:</Label>
                         <Input
                           value={secTitle}
@@ -2897,7 +3475,7 @@ export function CertificadosCartasOficiaisModal({
                         {secSignatureUrl ? (
                           <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 p-1 rounded border">
                             <img src={secSignatureUrl} alt="Assinatura Secretária" className="h-6 w-auto object-contain max-w-[80px]" />
-                            <span className="text-[9px] text-emerald-600 font-bold">✓ Ativa</span>
+                            <span className="text-[9px] text-emerald-600 font-bold">✓ Parâmetros</span>
                           </div>
                         ) : (
                           <div className="text-[9px] text-amber-700 font-medium italic">
@@ -2918,7 +3496,7 @@ export function CertificadosCartasOficiaisModal({
                           onClick={() => secSigInputRef.current?.click()}
                           className="h-6 w-full text-[9.5px] mt-1 font-bold text-amber-700 hover:bg-amber-50"
                         >
-                          <Upload className="w-2.5 h-2.5 mr-1" /> Trocar Assinatura
+                          <Upload className="w-2.5 h-2.5 mr-1" /> Trocar Manualmente
                         </Button>
                       </div>
                     </div>
@@ -2981,6 +3559,32 @@ export function CertificadosCartasOficiaisModal({
                         ))}
                       </SelectContent>
                     </Select>
+                  </div>
+                </div>
+
+                {/* Formatação: Negrito, Itálico e Sublinhado */}
+                <div className="bg-white dark:bg-slate-800/80 p-3 rounded-xl border shadow-2xs space-y-2">
+                  <Label className="text-[11px] font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 border-b pb-1">
+                    <Bold className="w-3.5 h-3.5 text-amber-600" />
+                    Formatação (Negrito, Itálico e Sublinhado):
+                  </Label>
+                  <div className="space-y-1.5">
+                    {[
+                      { label: "Cabeçalho (Igreja / Endereço)", flags: fmtHeader, setter: setFmtHeader },
+                      { label: "Título Principal", flags: fmtTitle, setter: setFmtTitle },
+                      { label: "Frase de Introdução", flags: fmtIntro, setter: setFmtIntro },
+                      { label: "Nome do Candidato / Casal", flags: fmtName, setter: setFmtName },
+                      { label: "Corpo do Texto", flags: fmtBody, setter: setFmtBody },
+                      { label: "Versículo Bíblico", flags: fmtVerse, setter: setFmtVerse },
+                      { label: "Assinaturas e Cargos", flags: fmtSignatures, setter: setFmtSignatures },
+                    ].map((row) => (
+                      <div key={row.label} className="flex items-center justify-between gap-2 py-0.5">
+                        <span className="text-[10.5px] font-semibold text-slate-700 dark:text-slate-300 truncate">
+                          {row.label}
+                        </span>
+                        {renderFmtButtons(row.flags, row.setter)}
+                      </div>
+                    ))}
                   </div>
                 </div>
 
@@ -3648,19 +4252,75 @@ export function CertificadosCartasOficiaisModal({
                   </div>
 
                   <div className="space-y-1">
-                    <div className="flex justify-between text-[10px] font-semibold text-muted-foreground">
-                      <span>Tamanho do Logo:</span>
-                      <span>{headerLogoSize}px</span>
+                    <div className="flex justify-between items-center text-[10px] font-semibold text-muted-foreground">
+                      <span>Tamanho do Logo: {headerLogoSize}px</span>
+                      <div className="flex items-center gap-0.5">
+                        <button type="button" onClick={() => setHeaderLogoSize(v => Math.max(24, v - 4))} className="px-1.5 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted font-bold" title="Diminuir logo">-</button>
+                        <button type="button" onClick={() => setHeaderLogoSize(v => Math.min(220, v + 4))} className="px-1.5 py-0.5 rounded border bg-white dark:bg-slate-800 hover:bg-muted font-bold" title="Aumentar logo">+</button>
+                        {headerLogoSize !== 60 && <button type="button" onClick={() => setHeaderLogoSize(60)} className="px-1 text-[9px] font-bold text-amber-700">Padrão</button>}
+                      </div>
                     </div>
                     <input
                       type="range"
-                      min="32"
-                      max="140"
+                      min="24"
+                      max="220"
                       step="2"
                       value={headerLogoSize}
                       onChange={(e) => setHeaderLogoSize(Number(e.target.value))}
                       className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
                     />
+                  </div>
+
+                  {/* Posição Rápida do Logo e Textos na Aba Fundos */}
+                  <div className="rounded-lg border bg-slate-50 dark:bg-slate-900/60 p-2 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold text-slate-800 dark:text-slate-200">
+                        Posição da Logo &amp; Textos (↑ ↓):
+                      </span>
+                      {(logoOffsetY !== 0 || headerTextOffsetY !== 0 || logoOffsetX !== 0) && (
+                        <button type="button" onClick={resetAllPositions} className="text-[9px] font-bold text-amber-700 hover:underline">
+                          Zerar
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[9px] font-semibold text-muted-foreground">
+                          <span>Logo (↑↓): {logoOffsetY}px</span>
+                          <div className="flex gap-0.5">
+                            <button type="button" onClick={() => setLogoOffsetY(v => Math.max(-80, v - 4))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800"><ArrowUp className="w-2.5 h-2.5" /></button>
+                            <button type="button" onClick={() => setLogoOffsetY(v => Math.min(180, v + 4))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800"><ArrowDown className="w-2.5 h-2.5" /></button>
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min="-80"
+                          max="180"
+                          step="2"
+                          value={logoOffsetY}
+                          onChange={(e) => setLogoOffsetY(Number(e.target.value))}
+                          className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[9px] font-semibold text-muted-foreground">
+                          <span>Textos (↑↓): {headerTextOffsetY}px</span>
+                          <div className="flex gap-0.5">
+                            <button type="button" onClick={() => setHeaderTextOffsetY(v => Math.max(-80, v - 4))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800"><ArrowUp className="w-2.5 h-2.5" /></button>
+                            <button type="button" onClick={() => setHeaderTextOffsetY(v => Math.min(180, v + 4))} className="px-1 py-0.5 rounded border bg-white dark:bg-slate-800"><ArrowDown className="w-2.5 h-2.5" /></button>
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min="-80"
+                          max="180"
+                          step="2"
+                          value={headerTextOffsetY}
+                          onChange={(e) => setHeaderTextOffsetY(Number(e.target.value))}
+                          className="w-full accent-amber-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+                        />
+                      </div>
+                    </div>
                   </div>
 
                   <div className="space-y-1">
@@ -4352,7 +5012,7 @@ export function CertificadosCartasOficiaisModal({
 
                     {/* CONTEÚDO PRINCIPAL DO CERTIFICADO CENTRALIZADO */}
                     <div className="relative z-20 h-full px-10 py-7 flex flex-col justify-between items-center text-center">
-                      {/* CABEÇALHO DO DOCUMENTO: LOGO CENTRALIZADO, CNPJ ABAIXO DO LOGO, NOME E ENDEREÇO */}
+                      {/* CABEÇALHO DO DOCUMENTO: LOGO E TEXTOS COM POSICIONAMENTO AJUSTÁVEL */}
                       <div className="w-full flex flex-col items-center pt-1">
                         {(() => {
                           const rawAddr = churchAddress.trim();
@@ -4373,12 +5033,94 @@ export function CertificadosCartasOficiaisModal({
                           }
                           const addressLine = parts.join(" • ");
                           const logoFilter = resolveImageColorFilter(headerLogoColorMode, headerLogoFilterId);
+                          const headerFmtCss = getFmtCss(fmtHeader);
+                          const headerSubFontWeight = fmtHeader.bold ? 600 : 400;
 
-                          if (headerLayout === "left_logo") {
+                          const textAlignClass =
+                            headerTextAlign === "left"
+                              ? "items-start text-left"
+                              : headerTextAlign === "right"
+                              ? "items-end text-right"
+                              : "items-center text-center";
+
+                          const logoAlignClass =
+                            logoAlign === "left"
+                              ? "justify-start"
+                              : logoAlign === "right"
+                              ? "justify-end"
+                              : "justify-center";
+
+                          const renderHeaderTextsBlock = (extraClass = "") => (
+                            <div
+                              className={`flex flex-col space-y-0.5 ${textAlignClass} ${extraClass}`}
+                              style={{
+                                transform: `translate(${headerTextOffsetX}px, ${headerTextOffsetY}px)`,
+                              }}
+                            >
+                              {churchCnpj && (headerLayout === "center" || headerLayout === "bottom_logo") && (
+                                <p
+                                  className="text-slate-700 font-serif tracking-wide"
+                                  style={{
+                                    ...headerFmtCss,
+                                    fontWeight: headerSubFontWeight,
+                                    fontSize: `${Math.max(9, fontSizeHeader - 3)}px`,
+                                  }}
+                                >
+                                  CNPJ: {churchCnpj}
+                                </p>
+                              )}
+                              {churchName.trim() && (
+                                <h3
+                                  className="tracking-widest text-slate-800 font-serif leading-snug"
+                                  style={{
+                                    ...headerFmtCss,
+                                    fontSize: `${fontSizeHeader}px`,
+                                  }}
+                                >
+                                  {churchName}
+                                </h3>
+                              )}
+                              {churchHeaderBranch && (
+                                <p
+                                  className="text-slate-700 tracking-wider font-serif"
+                                  style={{
+                                    ...headerFmtCss,
+                                    fontWeight: headerSubFontWeight,
+                                    fontSize: `${Math.max(9, fontSizeHeader - 2)}px`,
+                                  }}
+                                >
+                                  {churchHeaderBranch}
+                                </p>
+                              )}
+                              {addressLine && (
+                                <p
+                                  className="text-slate-600 font-serif"
+                                  style={{
+                                    ...headerFmtCss,
+                                    fontWeight: fmtHeader.bold ? 500 : 400,
+                                    fontSize: `${Math.max(9, fontSizeHeader - 3)}px`,
+                                  }}
+                                >
+                                  {addressLine}
+                                </p>
+                              )}
+                            </div>
+                          );
+
+                          if (headerLayout === "left_logo" || headerLayout === "right_logo") {
                             return (
-                              <div className="w-full max-w-4xl flex items-center justify-center gap-5 pb-2 border-b border-slate-300/80">
+                              <div
+                                className={`w-full max-w-4xl flex items-center justify-center gap-5 pb-2 ${
+                                  headerLayout === "right_logo" ? "flex-row-reverse" : "flex-row"
+                                } ${showHeaderDivider ? "border-b border-slate-300/80" : ""}`}
+                              >
                                 {effectiveLogoUrl ? (
-                                  <div className="shrink-0 flex flex-col items-center justify-center">
+                                  <div
+                                    className="shrink-0 flex flex-col items-center justify-center"
+                                    style={{
+                                      transform: `translate(${logoOffsetX}px, ${logoOffsetY}px)`,
+                                    }}
+                                  >
                                     <img
                                       src={effectiveLogoUrl}
                                       alt="Logo da Igreja"
@@ -4387,98 +5129,74 @@ export function CertificadosCartasOficiaisModal({
                                     />
                                     {churchCnpj && (
                                       <span
-                                        className="font-semibold text-slate-700 font-serif mt-0.5"
-                                        style={{ fontSize: `${Math.max(9, fontSizeHeader - 3)}px` }}
+                                        className="text-slate-700 font-serif mt-0.5"
+                                        style={{
+                                          ...headerFmtCss,
+                                          fontWeight: headerSubFontWeight,
+                                          fontSize: `${Math.max(9, fontSizeHeader - 3)}px`,
+                                        }}
                                       >
                                         CNPJ: {churchCnpj}
                                       </span>
                                     )}
                                   </div>
                                 ) : null}
-                                <div className="flex flex-col text-left justify-center min-w-0 flex-1">
-                                  <h3
-                                    className="font-bold tracking-wider text-slate-800 font-serif leading-snug"
-                                    style={{ fontSize: `${fontSizeHeader}px` }}
-                                  >
-                                    {churchName}
-                                  </h3>
-                                  {churchHeaderBranch && (
-                                    <p
-                                      className="font-semibold text-slate-700 tracking-wider font-serif mt-0.5"
-                                      style={{ fontSize: `${Math.max(9, fontSizeHeader - 2)}px` }}
-                                    >
-                                      {churchHeaderBranch}
-                                    </p>
-                                  )}
-                                  {addressLine && (
-                                    <p
-                                      className="font-medium text-slate-600 font-serif mt-0.5"
-                                      style={{ fontSize: `${Math.max(9, fontSizeHeader - 3)}px` }}
-                                    >
-                                      {addressLine}
-                                    </p>
-                                  )}
-                                </div>
+                                {renderHeaderTextsBlock("min-w-0 flex-1 justify-center")}
                               </div>
                             );
                           }
 
+                          const logoBlock = effectiveLogoUrl ? (
+                            <div
+                              className={`w-full flex ${logoAlignClass} my-0.5`}
+                              style={{
+                                transform: `translate(${logoOffsetX}px, ${logoOffsetY}px)`,
+                              }}
+                            >
+                              <img
+                                src={effectiveLogoUrl}
+                                alt="Logo da Igreja"
+                                style={{ height: `${headerLogoSize}px`, filter: logoFilter }}
+                                className="w-auto object-contain"
+                              />
+                            </div>
+                          ) : null;
+
                           return (
-                            <div className="w-full flex flex-col items-center space-y-0.5 pb-2 border-b border-slate-300/80">
-                              {effectiveLogoUrl && (
-                                <div className="flex items-center justify-center mb-0.5">
-                                  <img
-                                    src={effectiveLogoUrl}
-                                    alt="Logo da Igreja"
-                                    style={{ height: `${headerLogoSize}px`, filter: logoFilter }}
-                                    className="w-auto object-contain"
-                                  />
-                                </div>
-                              )}
-                              {churchCnpj && (
-                                <p
-                                  className="font-semibold text-slate-700 font-serif tracking-wide"
-                                  style={{ fontSize: `${Math.max(9, fontSizeHeader - 3)}px` }}
-                                >
-                                  CNPJ: {churchCnpj}
-                                </p>
-                              )}
-                              <h3
-                                className="font-bold tracking-widest text-slate-800 font-serif"
-                                style={{ fontSize: `${fontSizeHeader}px` }}
-                              >
-                                {churchName}
-                              </h3>
-                              {churchHeaderBranch && (
-                                <p
-                                  className="font-semibold text-slate-700 tracking-wider font-serif"
-                                  style={{ fontSize: `${Math.max(9, fontSizeHeader - 2)}px` }}
-                                >
-                                  {churchHeaderBranch}
-                                </p>
-                              )}
-                              {addressLine && (
-                                <p
-                                  className="font-medium text-slate-600 font-serif"
-                                  style={{ fontSize: `${Math.max(9, fontSizeHeader - 3)}px` }}
-                                >
-                                  {addressLine}
-                                </p>
+                            <div className="w-full flex flex-col space-y-0.5">
+                              {headerLayout === "bottom_logo" ? (
+                                <>
+                                  {renderHeaderTextsBlock(
+                                    `w-full pb-1.5 ${showHeaderDivider ? "border-b border-slate-300/80" : ""}`
+                                  )}
+                                  {logoBlock}
+                                </>
+                              ) : (
+                                <>
+                                  {logoBlock}
+                                  {renderHeaderTextsBlock(
+                                    `w-full pb-2 ${showHeaderDivider ? "border-b border-slate-300/80" : ""}`
+                                  )}
+                                </>
                               )}
                             </div>
                           );
                         })()}
 
                         {/* TÍTULO PRINCIPAL SOLENE */}
-                        <div className="pt-2.5 pb-1 relative text-center w-full">
+                        <div
+                          className="pt-2.5 pb-1 relative text-center w-full"
+                          style={{ transform: `translateY(${titleOffsetY}px)` }}
+                        >
                           <h1
-                            className="tracking-wider px-6 py-1 font-bold border-b-2 inline-block"
+                            className="tracking-wider px-6 py-1 border-b-2 inline-block"
                             style={{
                               fontFamily: fontFamilyTitle,
                               fontSize: `${fontSizeTitle}px`,
                               color: colorTitle,
                               borderColor: colorAccentBorder,
-                              ...getTextEffectStyle("title")
+                              ...getFmtCss(fmtTitle),
+                              ...getTextEffectStyle("title"),
                             }}
                           >
                             {customTitle}
@@ -4504,10 +5222,17 @@ export function CertificadosCartasOficiaisModal({
                             : activeCandidateName || "Nome do Candidato(a)";
 
                         return (
-                          <div className="w-full max-w-3xl my-auto px-4 space-y-2.5">
+                          <div
+                            className="w-full max-w-3xl my-auto px-4 space-y-2.5"
+                            style={{ transform: `translateY(${bodyOffsetY}px)` }}
+                          >
                             <p
-                              className="leading-relaxed text-slate-700 italic"
-                              style={{ fontFamily: fontFamilyBody, fontSize: `${fontSizeIntro}px` }}
+                              className="leading-relaxed text-slate-700"
+                              style={{
+                                fontFamily: fontFamilyBody,
+                                fontSize: `${fontSizeIntro}px`,
+                                ...getFmtCss(fmtIntro),
+                              }}
                             >
                               {introPhrase}
                             </p>
@@ -4520,7 +5245,8 @@ export function CertificadosCartasOficiaisModal({
                                   fontFamily: fontFamilyName,
                                   fontSize: `${fontSizeName}px`,
                                   color: colorName,
-                                  ...getTextEffectStyle("name")
+                                  ...getFmtCss(fmtName),
+                                  ...getTextEffectStyle("name"),
                                 }}
                               >
                                 {displayTitleName}
@@ -4541,7 +5267,8 @@ export function CertificadosCartasOficiaisModal({
                               style={{
                                 fontFamily: fontFamilyBody,
                                 fontSize: `${fontSizeBody}px`,
-                                color: colorBody
+                                color: colorBody,
+                                ...getFmtCss(fmtBody),
                               }}
                             >
                               {activeCustomText}
@@ -4571,53 +5298,64 @@ export function CertificadosCartasOficiaisModal({
                               </p>
                             )}
 
-                        {/* Pastor Celebrante (Opcional) */}
-                        {celebrantPastor && (
-                          <div
-                            className="font-semibold text-slate-600 tracking-wider font-serif flex items-center justify-center"
-                            style={{ fontSize: `${Math.max(9, fontSizeDetails - 1)}px` }}
-                          >
-                            <span>Celebrante: {celebrantPastor}</span>
-                          </div>
-                        )}
+                            {/* Pastor Celebrante (Opcional) */}
+                            {celebrantPastor && (
+                              <div
+                                className="font-semibold text-slate-600 tracking-wider font-serif flex items-center justify-center"
+                                style={{ fontSize: `${Math.max(9, fontSizeDetails - 1)}px` }}
+                              >
+                                <span>Celebrante: {celebrantPastor}</span>
+                              </div>
+                            )}
 
-                        {/* VERSÍCULO BÍBLICO BORDADO */}
-                        {customVerse && (
-                          <div
-                            className="p-2 rounded-lg border italic text-slate-800 max-w-2xl mx-auto shadow-2xs font-serif"
-                            style={{
-                              backgroundColor: "rgba(255,255,255,0.6)",
-                              borderColor: `${colorAccentBorder}60`,
-                              fontSize: `${fontSizeDetails}px`
-                            }}
-                          >
-                            {customVerse}
+                            {/* VERSÍCULO BÍBLICO BORDADO */}
+                            {customVerse && (
+                              <div
+                                className="p-2 rounded-lg border text-slate-800 max-w-2xl mx-auto shadow-2xs font-serif"
+                                style={{
+                                  backgroundColor: "rgba(255,255,255,0.6)",
+                                  borderColor: `${colorAccentBorder}60`,
+                                  fontSize: `${fontSizeDetails}px`,
+                                  ...getFmtCss(fmtVerse),
+                                }}
+                              >
+                                {customVerse}
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
                         );
                       })()}
 
                       {/* RODAPÉ DO CERTIFICADO: ASSINATURAS CENTRALIZADAS HORIZONTALMENTE */}
-                      <div className="w-full pt-3 border-t border-slate-300/80 flex items-end justify-center gap-12 sm:gap-20 px-4 text-xs">
+                      <div
+                        className="w-full pt-3 border-t border-slate-300/80 flex items-end justify-center gap-12 sm:gap-20 px-4 text-xs"
+                        style={{ transform: `translateY(${signaturesOffsetY}px)` }}
+                      >
                         {/* Assinante 1 (Pastor) */}
                         <div className="flex flex-col items-center text-center">
                           <div className="w-44 sm:w-52 border-b border-slate-800 mb-1 flex items-end justify-center min-h-[38px]">
                             {includeDigitalSignatures && pastorSignatureUrl ? (
-                              <img src={pastorSignatureUrl} alt="Assinatura Pastor" className="h-10 mx-auto object-contain mb-0.5 max-w-[150px]" />
+                              <img src={pastorSignatureUrl} alt="Assinatura Pastor" className="h-10 mx-auto object-contain mb-0.5 max-w-[160px]" />
                             ) : (
                               <div className="h-6" />
                             )}
                           </div>
                           <span
-                            className="font-bold text-slate-900 font-serif"
-                            style={{ fontSize: `${fontSizeSignatures}px` }}
+                            className="text-slate-900 font-serif"
+                            style={{
+                              fontSize: `${fontSizeSignatures}px`,
+                              ...getFmtCss(fmtSignatures),
+                            }}
                           >
                             {pastorName}
                           </span>
                           <span
-                            className="font-semibold text-slate-600 font-serif"
-                            style={{ fontSize: `${Math.max(8, fontSizeSignatures - 2)}px` }}
+                            className="text-slate-600 font-serif"
+                            style={{
+                              fontSize: `${Math.max(8, fontSizeSignatures - 2)}px`,
+                              ...getFmtCss(fmtSignatures),
+                              fontWeight: fmtSignatures.bold ? 600 : 400,
+                            }}
                           >
                             {pastorTitle}
                           </span>
@@ -4654,20 +5392,27 @@ export function CertificadosCartasOficiaisModal({
                         <div className="flex flex-col items-center text-center">
                           <div className="w-44 sm:w-52 border-b border-slate-800 mb-1 flex items-end justify-center min-h-[38px]">
                             {includeDigitalSignatures && secSignatureUrl ? (
-                              <img src={secSignatureUrl} alt="Assinatura Secretária" className="h-10 mx-auto object-contain mb-0.5 max-w-[150px]" />
+                              <img src={secSignatureUrl} alt="Assinatura Secretária" className="h-10 mx-auto object-contain mb-0.5 max-w-[160px]" />
                             ) : (
                               <div className="h-6" />
                             )}
                           </div>
                           <span
-                            className="font-bold text-slate-900 font-serif"
-                            style={{ fontSize: `${fontSizeSignatures}px` }}
+                            className="text-slate-900 font-serif"
+                            style={{
+                              fontSize: `${fontSizeSignatures}px`,
+                              ...getFmtCss(fmtSignatures),
+                            }}
                           >
                             {secName}
                           </span>
                           <span
-                            className="font-semibold text-slate-600 font-serif"
-                            style={{ fontSize: `${Math.max(8, fontSizeSignatures - 2)}px` }}
+                            className="text-slate-600 font-serif"
+                            style={{
+                              fontSize: `${Math.max(8, fontSizeSignatures - 2)}px`,
+                              ...getFmtCss(fmtSignatures),
+                              fontWeight: fmtSignatures.bold ? 600 : 400,
+                            }}
                           >
                             {secTitle}
                           </span>

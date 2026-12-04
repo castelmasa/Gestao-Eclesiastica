@@ -33,6 +33,18 @@ import { normalizeUTF8 } from "@/lib/unicodeUtils"
 import { matchesBranch, isSedeBranch } from "@/lib/branchUtils"
 import { logAction } from "@/lib/audit"
 import { useAuditFinanceiro } from "@/hooks/useAuditFinanceiro"
+import {
+  dateToLocalISO,
+  formatLocalDateBR,
+  getTodayLocalISO,
+  isExpenseTx,
+  isIncomeTx,
+  isTitheCategory,
+  normalizeIsoDate,
+  normalizeTxType,
+  parseCurrencyInput,
+  roundCurrency,
+} from "@/lib/financialUtils"
 import { AttachmentViewerModal } from "@/components/AttachmentViewerModal"
 import { FinancialEcoPrintModal } from "@/components/financeiro/FinancialEcoPrintModal"
 import { FinancialRechartsPanel } from "@/components/financeiro/FinancialRechartsPanel"
@@ -57,6 +69,8 @@ import autoTable from "jspdf-autotable"
 import { ResponsiveContainer, BarChart, CartesianGrid, XAxis, YAxis, Tooltip, Legend, Bar, LineChart, Line, Tooltip as RechartsTooltip } from "recharts"
 import { cpf as cpfValidator, cnpj as cnpjValidator } from "cpf-cnpj-validator"
 
+export { parseCurrencyInput };
+
 type Transaction = {
   id: string;
   date: string;
@@ -76,28 +90,10 @@ type Transaction = {
   receiptFileName?: string;
   paymentMethod?: string;
   supplierId?: string;
+  documentCpfCnpj?: string;
 };
 
 const initialTransactions: Transaction[] = [];
-
-export function parseCurrencyInput(val: any): number {
-  if (typeof val === 'number') return isNaN(val) ? 0 : val;
-  if (!val) return 0;
-  let str = String(val).trim().replace(/[^\d.,]/g, '');
-  if (!str) return 0;
-  if (str.includes(',')) {
-    str = str.replace(/\./g, '').replace(',', '.');
-  } else if ((str.match(/\./g) || []).length > 1) {
-    str = str.replace(/\./g, '');
-  } else if (str.includes('.')) {
-    const parts = str.split('.');
-    if (parts[1].length === 3 && parts[0].length >= 1 && parts[0].length <= 3) {
-      str = parts[0] + parts[1];
-    }
-  }
-  const num = parseFloat(str);
-  return isNaN(num) ? 0 : num;
-}
 
 export function Financeiro() {
   const { user } = useAuth();
@@ -140,6 +136,10 @@ export function Financeiro() {
   const [selectedItemName, setSelectedItemName] = useState("");
   const [formDescription, setFormDescription] = useState("");
   const [formAmount, setFormAmount] = useState("");
+  const [formDocumentNumber, setFormDocumentNumber] = useState("");
+  const [formHistorico, setFormHistorico] = useState("");
+  const [isSavingTransaction, setIsSavingTransaction] = useState(false);
+  const [isDeletingTransaction, setIsDeletingTransaction] = useState(false);
 
   // Hook centralizado de auditoria com persistência Firestore e localStorage
   const {
@@ -209,8 +209,8 @@ export function Financeiro() {
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>("Pix");
   const [selectedStatus, setSelectedStatus] = useState<"Pago" | "Pendente">("Pago");
 
-  const [transactionOpDate, setTransactionOpDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
-  const [transactionDueDate, setTransactionDueDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [transactionOpDate, setTransactionOpDate] = useState<string>(() => getTodayLocalISO());
+  const [transactionDueDate, setTransactionDueDate] = useState<string>(() => getTodayLocalISO());
 
   const opDateInputRef = useRef<HTMLInputElement>(null);
   const dueDateInputRef = useRef<HTMLInputElement>(null);
@@ -298,8 +298,9 @@ export function Financeiro() {
       }
       
       if (ocrData.date) {
-        setTransactionOpDate(ocrData.date);
-        setTransactionDueDate(ocrData.date);
+        const normalizedOcrDate = normalizeIsoDate(ocrData.date) || getTodayLocalISO();
+        setTransactionOpDate(normalizedOcrDate);
+        setTransactionDueDate(normalizedOcrDate);
       }
       
       if (ocrData.description) {
@@ -307,8 +308,7 @@ export function Financeiro() {
       }
       
       if (ocrData.documentNumber) {
-        const docInput = document.getElementById("documentNumber") as HTMLInputElement;
-        if (docInput) docInput.value = ocrData.documentNumber;
+        setFormDocumentNumber(String(ocrData.documentNumber));
       }
       
       if (ocrData.paymentMethod) {
@@ -404,20 +404,55 @@ export function Financeiro() {
     const isSede = isSedeBranch(activeBranch, branches);
     const shouldFilterBranch = activeBranch && activeBranch !== 'all' && !isSede;
 
+    const normalizeLoadedTx = (id: string, raw: any): Transaction => {
+      const normalizedDate = normalizeIsoDate(raw?.date) || (typeof raw?.date === "string" ? raw.date : "");
+      const normalizedDueDate = normalizeIsoDate(raw?.dueDate) || normalizedDate;
+      return {
+        ...raw,
+        id,
+        date: normalizedDate,
+        dueDate: normalizedDueDate,
+        documentNumber: raw?.documentNumber ? String(raw.documentNumber) : "-",
+        description: String(raw?.description || ""),
+        category: String(raw?.category || ""),
+        type: normalizeTxType(raw?.type),
+        amount: roundCurrency(Number(raw?.amount) || 0),
+        status: raw?.status === "Pendente" ? "Pendente" : "Pago",
+      };
+    };
+
+    const sortLoadedTransactions = (list: Transaction[]) =>
+      [...list].sort((a, b) => {
+        const cmp = (b.date || "").localeCompare(a.date || "");
+        if (cmp !== 0) return cmp;
+        return String(b.id || "").localeCompare(String(a.id || ""));
+      });
+
     // Transactions
     const txQuery = shouldFilterBranch
       ? query(collection(db, 'transactions'), where('branchId', '==', activeBranch))
       : collection(db, 'transactions');
 
     unsubs.push(onSnapshot(txQuery, (snap) => {
-      const data = [];
-      snap.forEach(doc => data.push({ id: doc.id, ...doc.data() }));
-      setTransactions(data);
+      const data: Transaction[] = [];
+      snap.forEach(docSnap => data.push(normalizeLoadedTx(docSnap.id, docSnap.data())));
+      const sorted = sortLoadedTransactions(data);
+      setTransactions(sorted);
+      if (!shouldFilterBranch) {
+        try {
+          localStorage.setItem("churchTransactions", JSON.stringify(sorted));
+        } catch {}
+      }
     }, (error) => {
       console.warn("Financeiro transactions listener error, using cache:", error);
       const saved = localStorage.getItem("churchTransactions");
       if (saved) {
-        try { setTransactions(JSON.parse(saved)); } catch (e) {}
+        try {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) {
+            setTransactions(sortLoadedTransactions(parsed.map((item: any) => normalizeLoadedTx(item.id, item))));
+          }
+        } catch (e) {}
       }
     }));
 
@@ -486,19 +521,22 @@ export function Financeiro() {
     if (isCurrentMonthLocked) {
       toast.warning(`Atenção: O mês de ${formatYearMonthDisplay(activeSummaryMonth)} está FECHADO e TRAVADO. Se você for lançar uma movimentação referente a outro mês em aberto, continue normalmente alterando a data.`);
     }
+    const todayIso = getTodayLocalISO();
     setEditingTransaction(null);
     setTransactionType("entrada");
     setSelectedCategory("");
     setFormDescription("");
     setSelectedItemName("");
+    setFormDocumentNumber("");
+    setFormHistorico("");
     setSelectedBranch(activeBranch !== 'all' ? activeBranch : (branches[0]?.id || "sede"));
     setSelectedSupplierId("none");
     setSelectedCostCenter("Geral");
     setSelectedMemberId("none");
     setSelectedPaymentMethod("Pix");
     setSelectedStatus("Pago");
-    setTransactionOpDate(new Date().toISOString().split('T')[0]);
-    setTransactionDueDate(new Date().toISOString().split('T')[0]);
+    setTransactionOpDate(todayIso);
+    setTransactionDueDate(todayIso);
     setComprovanteName("");
     setComprovanteData(null);
     setFormAmount("");
@@ -506,25 +544,29 @@ export function Financeiro() {
   };
 
   const handleOpenEditModal = (tx: Transaction) => {
-    const isTxMonthLocked = isMonthLockedHelper(closedMonths, tx.date, tx.branchId);
+    const normalizedDate = normalizeIsoDate(tx.date) || getTodayLocalISO();
+    const normalizedDueDate = normalizeIsoDate(tx.dueDate) || normalizedDate;
+    const isTxMonthLocked = isMonthLockedHelper(closedMonths, normalizedDate, tx.branchId);
     if (isTxMonthLocked) {
-      toast.error(`Edição bloqueada: Esta movimentação pertence ao mês de ${formatYearMonthDisplay(tx.date)}, que está FECHADO e TRAVADO. Destrave o mês para permitir alterações.`);
+      toast.error(`Edição bloqueada: Esta movimentação pertence ao mês de ${formatYearMonthDisplay(normalizedDate)}, que está FECHADO e TRAVADO. Destrave o mês para permitir alterações.`);
       return;
     }
-    setEditingTransaction(tx);
-    setTransactionType(tx.type as "entrada" | "saida");
+    setEditingTransaction({ ...tx, date: normalizedDate, dueDate: normalizedDueDate, type: normalizeTxType(tx.type) });
+    setTransactionType(normalizeTxType(tx.type));
     setSelectedCategory(tx.category || "");
     setFormDescription(tx.description || "");
     setSelectedItemName("");
+    setFormDocumentNumber(tx.documentNumber && tx.documentNumber !== "-" ? tx.documentNumber : "");
+    setFormHistorico(tx.historico || "");
     setSelectedBranch(tx.branchId || (activeBranch !== 'all' ? activeBranch : (branches[0]?.id || "sede")));
     setSelectedSupplierId(tx.supplierId || "none");
     setSelectedCostCenter(tx.costCenter || "Geral");
     setSelectedMemberId(tx.memberId || "none");
     setSelectedPaymentMethod(tx.paymentMethod || "Pix");
-    setSelectedStatus((tx.status as "Pago" | "Pendente") || "Pago");
-    setTransactionOpDate(tx.date || new Date().toISOString().split('T')[0]);
-    setTransactionDueDate(tx.dueDate || tx.date || new Date().toISOString().split('T')[0]);
-    setFormAmount(tx.amount !== undefined ? tx.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "");
+    setSelectedStatus(tx.status === "Pendente" ? "Pendente" : "Pago");
+    setTransactionOpDate(normalizedDate);
+    setTransactionDueDate(normalizedDueDate);
+    setFormAmount(tx.amount !== undefined ? Number(tx.amount).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "");
     setComprovanteName(tx.receiptFileName || "");
     setComprovanteData(tx.comprovante || null);
     setIsTransactionModalOpen(true);
@@ -556,11 +598,11 @@ export function Financeiro() {
 
       const sortedFiltered = sortReportTransactions(filteredTransactions);
       const bodyData = sortedFiltered.map(t => {
-        const isEntrada = t.type === 'entrada';
+        const isEntrada = isIncomeTx(t);
         if (isEntrada) totEntradas += t.amount;
         else totSaidas += t.amount;
         
-        const dataFormatada = t.date ? new Date(t.date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : '-';
+        const dataFormatada = formatLocalDateBR(t.date);
         const valorFormatado = (isEntrada ? '+ R$ ' : '- R$ ') + t.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 });
         return [
           dataFormatada,
@@ -592,23 +634,25 @@ export function Financeiro() {
         }
       });
 
-      const catMap: Record<string, { total: number; count: number; type: string }> = {};
+      const catMap: Record<string, { category: string; total: number; count: number; type: string }> = {};
       filteredTransactions.forEach(t => {
         const cat = t.category || "Sem Categoria";
-        if (!catMap[cat]) catMap[cat] = { total: 0, count: 0, type: t.type };
-        catMap[cat].total += t.amount;
-        catMap[cat].count += 1;
+        const nType = normalizeTxType(t.type);
+        const key = `${nType}__${cat}`;
+        if (!catMap[key]) catMap[key] = { category: cat, total: 0, count: 0, type: nType };
+        catMap[key].total += Number(t.amount) || 0;
+        catMap[key].count += 1;
       });
 
-      const categoryRows = Object.entries(catMap)
+      const categoryRows = Object.values(catMap)
         .sort((a, b) => {
-          if (reportSortOrder === "nome-asc") return a[0].localeCompare(b[0], 'pt-BR', { sensitivity: 'base' });
-          if (reportSortOrder === "nome-desc") return b[0].localeCompare(a[0], 'pt-BR', { sensitivity: 'base' });
-          if (reportSortOrder === "valor-asc") return a[1].total - b[1].total;
-          return b[1].total - a[1].total;
+          if (reportSortOrder === "nome-asc") return a.category.localeCompare(b.category, 'pt-BR', { sensitivity: 'base' });
+          if (reportSortOrder === "nome-desc") return b.category.localeCompare(a.category, 'pt-BR', { sensitivity: 'base' });
+          if (reportSortOrder === "valor-asc") return a.total - b.total;
+          return b.total - a.total;
         })
-        .map(([catName, data]) => [
-          catName,
+        .map((data) => [
+          data.category,
           data.type === 'entrada' ? 'Entrada' : 'Saída',
           data.count.toString(),
           `R$ ${data.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
@@ -796,7 +840,7 @@ export function Financeiro() {
 
   const sortReportTransactions = (items: any[]) => {
     const getSortLabel = (item: any) => {
-      if (item.type === "saida") {
+      if (isExpenseTx(item)) {
         return getSaidaDescription(item);
       }
       return members.find((m: any) => m.id === item.memberId)?.name || item.description || "";
@@ -805,25 +849,27 @@ export function Financeiro() {
     return [...items].sort((a, b) => {
       const labelA = getSortLabel(a);
       const labelB = getSortLabel(b);
+      const dateA = normalizeIsoDate(a.date) || "";
+      const dateB = normalizeIsoDate(b.date) || "";
       
       if (reportSortOrder === "nome-asc") {
         const cmp = labelA.localeCompare(labelB, 'pt-BR', { sensitivity: 'base' });
-        return cmp !== 0 ? cmp : (a.date || "").localeCompare(b.date || "");
+        return cmp !== 0 ? cmp : dateA.localeCompare(dateB);
       }
       if (reportSortOrder === "nome-desc") {
         const cmp = labelB.localeCompare(labelA, 'pt-BR', { sensitivity: 'base' });
-        return cmp !== 0 ? cmp : (b.date || "").localeCompare(a.date || "");
+        return cmp !== 0 ? cmp : dateB.localeCompare(dateA);
       }
       if (reportSortOrder === "valor-desc") {
-        return (b.amount || 0) - (a.amount || 0);
+        return (Number(b.amount) || 0) - (Number(a.amount) || 0);
       }
       if (reportSortOrder === "valor-asc") {
-        return (a.amount || 0) - (b.amount || 0);
+        return (Number(a.amount) || 0) - (Number(b.amount) || 0);
       }
       if (reportSortOrder === "data-desc") {
-        return (b.date || "").localeCompare(a.date || "");
+        return dateB.localeCompare(dateA);
       }
-      return (a.date || "").localeCompare(b.date || "");
+      return dateA.localeCompare(dateB);
     });
   };
 
@@ -906,7 +952,7 @@ export function Financeiro() {
           const docNum = t.documentNumber && t.documentNumber !== '-' ? t.documentNumber : 'S/N';
 
           return [
-            t.date ? new Date(t.date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : '-',
+            formatLocalDateBR(t.date),
             docNum,
             displayDesc,
             `R$ ${t.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
@@ -962,7 +1008,7 @@ export function Financeiro() {
         const rows = list.map(t => {
           total += t.amount;
           return [
-            t.date ? new Date(t.date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : '-',
+            formatLocalDateBR(t.date),
             t.documentNumber && t.documentNumber !== '-' ? t.documentNumber : 'S/N',
             getSaidaDescription(t),
             `R$ ${t.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
@@ -1019,7 +1065,7 @@ export function Financeiro() {
           const memberObj = members.find((m: any) => m.id === t.memberId);
           const nomeDizimista = memberObj?.name || t.description;
           return [
-            t.date ? new Date(t.date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : '-',
+            formatLocalDateBR(t.date),
             nomeDizimista,
             `R$ ${t.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
           ];
@@ -1067,12 +1113,12 @@ export function Financeiro() {
       } else if (reportType === "Ausentes") {
         const ninetyDaysAgo = new Date();
         ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
-        const cutoffDate = ninetyDaysAgo.toISOString().split('T')[0];
+        const cutoffDate = dateToLocalISO(ninetyDaysAgo);
 
         const recentTithers = new Set(
           branchTransactions
-            .filter(t => t.type === 'entrada' && t.date >= cutoffDate && ((t.category?.toLowerCase() || '').includes('dízimo') || (t.category?.toLowerCase() || '').includes('dizimo')))
-            .map(t => t.memberId || t.description.toLowerCase())
+            .filter(t => isIncomeTx(t) && normalizeIsoDate(t.date) >= cutoffDate && isTitheCategory(t.category))
+            .map(t => t.memberId || (t.description || "").toLowerCase())
         );
 
         const ausentes = members.filter((m: any) => {
@@ -1165,13 +1211,20 @@ export function Financeiro() {
       );
 
       // Saldo do mês anterior: todas as movimentações antes do início do período de apuração
-      const saldoAnterior = branchTransactions
-        .filter(t => t.date && t.date < startDate)
-        .reduce((acc, t) => t.type === 'entrada' ? acc + t.amount : acc - t.amount, 0);
+      const saldoAnterior = roundCurrency(
+        branchTransactions
+          .filter(t => {
+            const iso = normalizeIsoDate(t.date);
+            return Boolean(iso && iso < startDate);
+          })
+          .reduce((acc, t) => isIncomeTx(t) ? acc + t.amount : acc - t.amount, 0)
+      );
 
       const list = branchTransactions.filter(t => {
-        if (startDate && t.date < startDate) return false;
-        if (endDate && t.date > endDate) return false;
+        const iso = normalizeIsoDate(t.date);
+        if (!iso) return false;
+        if (startDate && iso < startDate) return false;
+        if (endDate && iso > endDate) return false;
         return true;
       });
 
@@ -1179,15 +1232,18 @@ export function Financeiro() {
       let despTotal = 0;
 
       list.forEach(t => {
-        if (t.type === 'entrada') {
+        if (isIncomeTx(t)) {
           recTotal += t.amount;
         } else {
           despTotal += t.amount;
         }
       });
 
+      recTotal = roundCurrency(recTotal);
+      despTotal = roundCurrency(despTotal);
+
       // Saldo a transportar para o próximo mês
-      const saldoTransportar = saldoAnterior + recTotal - despTotal;
+      const saldoTransportar = roundCurrency(saldoAnterior + recTotal - despTotal);
 
       const fechamentoStartY = headerRes.nextY;
 
@@ -1252,27 +1308,42 @@ export function Financeiro() {
   };
 
   const executeDeleteTransaction = async () => {
-     if(transactionToDelete) {
-        if (isMonthLockedHelper(closedMonths, transactionToDelete.date, transactionToDelete.branchId)) {
-          toast.error(`Exclusão não permitida: A movimentação pertence ao mês de ${formatYearMonthDisplay(transactionToDelete.date)}, que está FECHADO e TRAVADO. Destrave o mês para realizar alterações.`);
-          setTransactionToDelete(null);
-          return;
-        }
-        try {
-          await logCriticalDeletion(transactionToDelete);
-          await deleteDoc(doc(db, 'transactions', transactionToDelete.id));
-          setTransactionToDelete(null);
-          toast.success("Transação excluída e registrada na auditoria com sucesso!");
-        } catch (err: any) {
-          logCriticalError({
-            error: err,
-            source: "database",
-            severity: "critical",
-            message: "Erro ao excluir transação: " + (err.message || String(err)),
-            context: { transactionId: transactionToDelete.id }
-          });
-          toast.error("Erro ao excluir transação.");
-        }
+     if (!transactionToDelete || isDeletingTransaction) return;
+     const targetTx = transactionToDelete;
+     if (isMonthLockedHelper(closedMonths, targetTx.date, targetTx.branchId)) {
+       toast.error(`Exclusão não permitida: A movimentação pertence ao mês de ${formatYearMonthDisplay(targetTx.date)}, que está FECHADO e TRAVADO. Destrave o mês para realizar alterações.`);
+       setTransactionToDelete(null);
+       return;
+     }
+     setIsDeletingTransaction(true);
+     try {
+       // Exclui no banco PRIMEIRO para nunca gravar auditoria falsa em caso de falha
+       if (targetTx.id.startsWith("local_")) {
+         const updated = transactions.filter(t => t.id !== targetTx.id);
+         setTransactions(updated);
+         try { localStorage.setItem("churchTransactions", JSON.stringify(updated)); } catch {}
+       } else {
+         await deleteDoc(doc(db, 'transactions', targetTx.id));
+       }
+       await logCriticalDeletion(targetTx);
+       setTransactionToDelete(null);
+       toast.success("Transação excluída e registrada na auditoria com sucesso!");
+     } catch (err: any) {
+       logCriticalError({
+         error: err,
+         source: "database",
+         severity: "critical",
+         message: "Erro ao excluir transação: " + (err?.message || String(err)),
+         context: { transactionId: targetTx.id }
+       });
+       const code = String(err?.code || "").toLowerCase();
+       const msg = code === "resource-exhausted"
+         ? "Cota diária de gravações atingida. A transação NÃO foi excluída."
+         : "Erro ao excluir transação no banco de dados. Nenhuma alteração foi feita.";
+       await logAction("Exclusão Financeira Crítica", `Falha: ${msg}`, user?.name || "Desconhecido", "failed", err?.message);
+       toast.error(msg);
+     } finally {
+       setIsDeletingTransaction(false);
      }
   };
 
@@ -1317,6 +1388,17 @@ export function Financeiro() {
     const filteredDefaults = defaultCategories.filter(c => !dbNames.has((c?.name || "").toLowerCase()));
     return [...filteredDefaults, ...categories].sort((a, b) => (a?.name || "").localeCompare(b?.name || ""));
   }, [categories]);
+
+  const filterCategoryOptions = useMemo(() => {
+    const names = new Set<string>();
+    availableCategories.forEach(c => {
+      if (c?.name) names.add(c.name);
+    });
+    branchTransactions.forEach(t => {
+      if (t?.category) names.add(t.category);
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [availableCategories, branchTransactions]);
 
   const availableItems = useMemo(() => {
     const dbNames = new Set(items.map((i: any) => (i?.name || "").toLowerCase()));
@@ -1391,11 +1473,15 @@ export function Financeiro() {
   const hasActiveFilters = searchTerm !== "" || categoryFilter !== "all" || typeFilter !== "all" || monthFilter !== "";
 
   const filteredTransactions = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
     return branchTransactions.filter(t => {
-      if (typeFilter !== 'all' && t.type !== typeFilter) return false;
-      if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
-      if (monthFilter && !t.date.startsWith(monthFilter)) return false;
-      if (searchTerm && !t.description.toLowerCase().includes(searchTerm.toLowerCase())) return false;
+      if (typeFilter !== 'all' && normalizeTxType(t.type) !== typeFilter) return false;
+      if (categoryFilter !== 'all' && (t.category || "") !== categoryFilter) return false;
+      if (monthFilter && !normalizeIsoDate(t.date).startsWith(monthFilter)) return false;
+      if (q) {
+        const hay = `${t.description || ""} ${t.category || ""} ${t.supplier || ""} ${t.documentNumber || ""} ${t.historico || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
   }, [branchTransactions, typeFilter, categoryFilter, monthFilter, searchTerm]);
@@ -1425,12 +1511,13 @@ export function Financeiro() {
     const monthStats = months.map(m => ({ name: m, Receitas: 0, Despesas: 0, Saldo: 0 }));
 
     branchTransactions.forEach(t => {
-      if (t.date && t.date.startsWith(currentYear)) {
-        const mIdx = parseInt(t.date.substring(5, 7), 10) - 1;
+      const isoDate = normalizeIsoDate(t.date);
+      if (isoDate && isoDate.startsWith(currentYear)) {
+        const mIdx = parseInt(isoDate.substring(5, 7), 10) - 1;
         if (mIdx >= 0 && mIdx < 12) {
-          if (t.type === 'entrada') monthStats[mIdx].Receitas += t.amount;
-          if (t.type === 'saida') monthStats[mIdx].Despesas += t.amount;
-          monthStats[mIdx].Saldo = monthStats[mIdx].Receitas - monthStats[mIdx].Despesas;
+          if (isIncomeTx(t)) monthStats[mIdx].Receitas += t.amount;
+          if (isExpenseTx(t)) monthStats[mIdx].Despesas += t.amount;
+          monthStats[mIdx].Saldo = roundCurrency(monthStats[mIdx].Receitas - monthStats[mIdx].Despesas);
         }
       }
     });
@@ -1455,18 +1542,20 @@ export function Financeiro() {
   }, [isTransactionModalOpen]);
 
   const handleSaveTransaction = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    const formData = new FormData(e.currentTarget)
+    e.preventDefault();
+    if (isSavingTransaction) return;
+
+    const formData = new FormData(e.currentTarget);
     
     if (!selectedCategory) {
-      toast.error("Por favor, selecione uma categoria.")
-      return
+      toast.error("Por favor, selecione uma categoria.");
+      return;
     }
 
-    const docCpfCnpj = formData.get("documentCpfCnpj") as string;
+    const docCpfCnpj = (formData.get("documentCpfCnpj") as string) || "";
     const rawDesc = (formData.get("description") as string) || formDescription;
     const rawAmount = (formData.get("amount") as string) || formAmount;
-    const opDate = (formData.get("date") as string) || transactionOpDate || new Date().toISOString().split('T')[0];
+    const opDate = normalizeIsoDate((formData.get("date") as string) || transactionOpDate) || getTodayLocalISO();
 
     const isValid = validateForm([
       { field: 'Descrição', value: rawDesc, required: true },
@@ -1497,16 +1586,16 @@ export function Financeiro() {
     const supObj = fornecedores.find((f: any) => f.id === selectedSupplierId);
     const supplierName = supObj ? supObj.name : ((formData.get("supplier") as string) || "");
 
-    const parsedAmount = Math.abs(parseCurrencyInput(rawAmount));
+    const parsedAmount = roundCurrency(Math.abs(parseCurrencyInput(rawAmount)));
     if (parsedAmount <= 0) {
       toast.error("Por favor, informe um valor financeiro válido maior que zero.");
       return;
     }
 
-    const isDizimo = transactionType === 'entrada' && ((selectedCategory?.toLowerCase() || '').includes('dízimo') || (selectedCategory?.toLowerCase() || '').includes('dizimo'));
+    const isDizimoEntry = transactionType === 'entrada' && isTitheCategory(selectedCategory);
 
     const resolvedBranch = selectedBranch || (activeBranch !== 'all' ? activeBranch : (branches[0]?.id || 'sede'));
-    const opDueDate = (formData.get("dueDate") as string) || transactionDueDate || opDate;
+    const opDueDate = normalizeIsoDate((formData.get("dueDate") as string) || transactionDueDate) || opDate;
 
     // Trava de segurança: Bloqueia inserção ou edição se o mês estiver fechado
     if (isMonthLockedHelper(closedMonths, opDate, resolvedBranch)) {
@@ -1519,12 +1608,15 @@ export function Financeiro() {
       return;
     }
 
+    const resolvedDocNumber = (formDocumentNumber || (formData.get("documentNumber") as string) || "").trim() || "-";
+    const resolvedHistorico = (formHistorico || (formData.get("historico") as string) || "").trim();
+
     const txData: any = {
       date: opDate,
       receiptFileName: comprovanteName || null,
       comprovante: comprovanteData || null,
-      documentNumber: (formData.get("documentNumber") as string) || "-",
-      historico: (formData.get("historico") as string) || "",
+      documentNumber: resolvedDocNumber,
+      historico: resolvedHistorico,
       supplier: transactionType === 'saida' ? supplierName : "",
       supplierId: transactionType === 'saida' && selectedSupplierId !== 'none' ? selectedSupplierId : "",
       documentCpfCnpj: transactionType === 'saida' ? (docCpfCnpj || (supObj?.cnpjCpf || "")) : "",
@@ -1544,65 +1636,77 @@ export function Financeiro() {
       setAvailableSuppliers(prev => [...prev, txData.supplier]);
     }
     
-    if (isDizimo) {
+    if (isDizimoEntry) {
       txData.memberId = (selectedMemberId && selectedMemberId !== 'none') ? selectedMemberId : ((formData.get("memberId") as string) || "");
       if (txData.memberId === 'none') txData.memberId = "";
-      const file = formData.get("receiptFile") as File;
+      const file = formData.get("receiptFile") as File | null;
       if (file && file.size > 0) {
         txData.receiptFileName = file.name;
-      } else if (editingTransaction?.receiptFileName) {
-        txData.receiptFileName = editingTransaction.receiptFileName;
       }
+    } else {
+      txData.memberId = "";
     }
 
     const actionName = editingTransaction ? "Edição Financeira" : "Criação Financeira";
     
-    const operation = async () => {
-       if (editingTransaction) {
-         await logCriticalUpdate(editingTransaction, { ...txData, id: editingTransaction.id });
-         await updateDoc(doc(db, "transactions", editingTransaction.id), txData);
-       } else {
-         await logFinancialCreation(txData);
-         await addDoc(collection(db, "transactions"), { ...txData, createdAt: serverTimestamp() });
-       }
-    };
-    
-    const res = await executeDbOperation({
-       operation,
-       actionName,
-       successMessage: editingTransaction ? "Transação atualizada com sucesso!" : "Transação adicionada com sucesso!",
-       userName: user?.name || "Desconhecido"
-    });
+    setIsSavingTransaction(true);
+    try {
+      const operation = async () => {
+        if (editingTransaction) {
+          const txId = editingTransaction.id;
+          // Grava no banco PRIMEIRO antes de registrar auditoria de sucesso
+          if (txId.startsWith("local_")) {
+            await setDoc(doc(db, "transactions", txId), { ...txData, updatedAt: serverTimestamp() }, { merge: true });
+          } else {
+            await updateDoc(doc(db, "transactions", txId), { ...txData, updatedAt: serverTimestamp() });
+          }
+          await logCriticalUpdate(editingTransaction, { ...txData, id: txId });
+        } else {
+          const createdRef = await addDoc(collection(db, "transactions"), { ...txData, createdAt: serverTimestamp() });
+          await logFinancialCreation({ ...txData, id: createdRef?.id });
+        }
+      };
+      
+      const res = await executeDbOperation({
+        operation,
+        actionName,
+        successMessage: editingTransaction ? "Transação atualizada com sucesso!" : "Transação adicionada com sucesso!",
+        userName: user?.name || "Desconhecido",
+        skipAuditLog: true,
+      });
 
-    if (res.success) {
-      // Automação: Nova Transação
-      if (!editingTransaction) {
+      if (res.success) {
+        if (editingTransaction && activeBranch !== 'all' && !isSedeBranch(activeBranch, branches) && resolvedBranch !== activeBranch) {
+          const targetBranchObj = branches.find(b => b.id === resolvedBranch);
+          toast.info(`Movimentação transferida para: ${targetBranchObj?.name || resolvedBranch}.`);
+        }
+
+        // Automação: Nova Transação
+        if (!editingTransaction) {
           window.dispatchEvent(new CustomEvent('app:tx-added', { detail: txData }));
           
-          // Automação: Limite de Orçamento
-          // Simulando um limite de 1000 para qualquer categoria, ou buscando configuração.
-          // Para esta demo, dispararemos se for saída > 1000
           if (txData.type === 'saida' && txData.amount > 1000) {
-              window.dispatchEvent(new CustomEvent('app:budget-exceeded', { 
-                  detail: { ...txData, name: `Despesa Alta (${txData.category})`, desc: `A despesa de R$ ${txData.amount} excedeu o limite de segurança.` }
+            window.dispatchEvent(new CustomEvent('app:budget-exceeded', { 
+              detail: { ...txData, name: `Despesa Alta (${txData.category})`, desc: `A despesa de R$ ${txData.amount} excedeu o limite de segurança.` }
+            }));
+          }
+
+          if (isDizimoEntry && txData.memberId) {
+            const previousTithes = transactions.filter(t => t.memberId === txData.memberId && isIncomeTx(t) && isTitheCategory(t.category));
+            if (previousTithes.length === 0) {
+              window.dispatchEvent(new CustomEvent('app:new-tither', {
+                detail: { ...txData, name: `Novo Dizimista: ${txData.memberId}`, desc: 'Primeiro dízimo registrado no sistema.' }
               }));
+            }
           }
+        }
 
-          // Automação: Novo Dizimista
-          if (isDizimo && txData.memberId) {
-             // Verificar se é o primeiro dízimo deste membro
-             const previousTithes = transactions.filter(t => t.memberId === txData.memberId && t.type === 'entrada' && ((t.category?.toLowerCase() || '').includes('dízimo') || (t.category?.toLowerCase() || '').includes('dizimo')));
-             if (previousTithes.length === 0) {
-                 window.dispatchEvent(new CustomEvent('app:new-tither', {
-                     detail: { ...txData, name: `Novo Dizimista: ${txData.memberId}`, desc: 'Primeiro dízimo registrado no sistema.' }
-                 }));
-             }
-          }
+        setIsTransactionModalOpen(false);
+        setSelectedCategory("");
+        setEditingTransaction(null);
       }
-
-      setIsTransactionModalOpen(false)
-      setSelectedCategory("")
-      setEditingTransaction(null)
+    } finally {
+      setIsSavingTransaction(false);
     }
   }
 
@@ -1627,21 +1731,21 @@ export function Financeiro() {
     const refMonth = monthFilter || currentMonthDefault;
 
     branchTransactions.forEach(t => {
-      if (!t.date) return;
-      const txMonth = t.date.substring(0, 7);
+      const isoDate = normalizeIsoDate(t.date);
+      if (!isoDate) return;
+      const txMonth = isoDate.substring(0, 7);
       if (txMonth === refMonth) {
-        if (t.type === 'entrada') entradas += t.amount;
-        else if (t.type === 'saida') saidas += t.amount;
+        if (isIncomeTx(t)) entradas += t.amount;
+        else if (isExpenseTx(t)) saidas += t.amount;
       } else if (txMonth < refMonth) {
-        if (t.type === 'entrada') anterior += t.amount;
-        else if (t.type === 'saida') anterior -= t.amount;
+        if (isIncomeTx(t)) anterior += t.amount;
+        else if (isExpenseTx(t)) anterior -= t.amount;
       }
     });
-    const roundVal = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
-    const roundedEntradas = roundVal(entradas);
-    const roundedSaidas = roundVal(saidas);
-    const roundedAnterior = roundVal(anterior);
-    const roundedAtual = roundVal(roundedAnterior + roundedEntradas - roundedSaidas);
+    const roundedEntradas = roundCurrency(entradas);
+    const roundedSaidas = roundCurrency(saidas);
+    const roundedAnterior = roundCurrency(anterior);
+    const roundedAtual = roundCurrency(roundedAnterior + roundedEntradas - roundedSaidas);
 
     return { 
       totalEntradas: roundedEntradas, 
@@ -1652,19 +1756,20 @@ export function Financeiro() {
   }, [branchTransactions, monthFilter, currentMonthDefault]);
 
 
-  const isDizimo = transactionType === 'entrada' && ((selectedCategory?.toLowerCase() || '').includes('dízimo') || (selectedCategory?.toLowerCase() || '').includes('dizimo'));
+  const isDizimo = transactionType === 'entrada' && isTitheCategory(selectedCategory);
 
   const chartData = useMemo(() => {
     const monthlyData: Record<string, any> = {}
     
     branchTransactions.forEach(t => {
-      const month = t.date.substring(0, 7) // "YYYY-MM"
+      const isoDate = normalizeIsoDate(t.date);
+      if (!isoDate) return;
+      const month = isoDate.substring(0, 7) // "YYYY-MM"
       if (!monthlyData[month]) {
         monthlyData[month] = { name: month, dizimos: 0, ofertas: 0, saidas: 0 }
       }
-      if (t.type === 'entrada') {
-        const cat = t.category?.toLowerCase() || '';
-        if (cat.includes('dízimo') || cat.includes('dizimo')) {
+      if (isIncomeTx(t)) {
+        if (isTitheCategory(t.category)) {
           monthlyData[month].dizimos += t.amount
         } else {
           monthlyData[month].ofertas += t.amount
@@ -1684,7 +1789,7 @@ export function Financeiro() {
       .sort((a, b) => a.name.localeCompare(b.name))
       .map(d => {
          const [y, m] = d.name.split('-');
-         const date = new Date(Number(y), Number(m) - 1);
+         const date = new Date(Number(y), Number(m) - 1, 1);
          const monthName = date.toLocaleDateString('pt-BR', { month: 'short' });
          return {
             ...d,
@@ -2445,9 +2550,20 @@ export function Financeiro() {
                           <SelectValue placeholder="Selecione a categoria..." />
                         </SelectTrigger>
                         <SelectContent>
-                          {availableCategories.filter(c => c.type?.toLowerCase() === transactionType || !c.type).map(c => (
-                            <SelectItem key={c.id || c.name} value={c.name}>{c.name}</SelectItem>
-                          ))}
+                          {(() => {
+                            const filtered = availableCategories.filter(c => c.type?.toLowerCase() === transactionType || !c.type);
+                            const hasSelected = selectedCategory && filtered.some(c => c.name === selectedCategory);
+                            return (
+                              <>
+                                {!hasSelected && selectedCategory && (
+                                  <SelectItem value={selectedCategory}>{selectedCategory}</SelectItem>
+                                )}
+                                {filtered.map(c => (
+                                  <SelectItem key={c.id || c.name} value={c.name}>{c.name}</SelectItem>
+                                ))}
+                              </>
+                            );
+                          })()}
                         </SelectContent>
                       </Select>
                     </div>
@@ -2469,7 +2585,13 @@ export function Financeiro() {
                               </TooltipContent>
                             </TooltipUITooltip>
                           </Label>
-                          <Input id="documentNumber" name="documentNumber" defaultValue={editingTransaction?.documentNumber !== "-" ? editingTransaction?.documentNumber : ""} placeholder="Ex: REC-001" />
+                          <Input
+                            id="documentNumber"
+                            name="documentNumber"
+                            value={formDocumentNumber}
+                            onChange={(e) => setFormDocumentNumber(e.target.value)}
+                            placeholder="Ex: REC-001"
+                          />
                         </div>
 
                         <div className="grid gap-1.5">
@@ -2489,8 +2611,19 @@ export function Financeiro() {
                         </div>
                       </div>
 
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="historico">Histórico / Observações</Label>
+                        <Input
+                          id="historico"
+                          name="historico"
+                          value={formHistorico}
+                          onChange={(e) => setFormHistorico(e.target.value)}
+                          placeholder="Ex: Culto de domingo à noite / Referência do depósito"
+                        />
+                      </div>
+
                       {/* Se for Dízimo, permitir vincular membro */}
-                      {(selectedCategory.toLowerCase().includes('dízimo') || selectedCategory.toLowerCase().includes('dizimo')) && (
+                      {isTitheCategory(selectedCategory) && (
                         <div className="grid gap-1.5 bg-emerald-50/50 dark:bg-emerald-950/20 p-2.5 rounded-lg border border-emerald-100 dark:border-emerald-900/40">
                           <Label htmlFor="memberId" className="text-emerald-800 dark:text-emerald-300 font-medium text-xs">
                             Membro Dizimista (Opcional - para controle de fidelidade)
@@ -2542,7 +2675,13 @@ export function Financeiro() {
                               </TooltipContent>
                             </TooltipUITooltip>
                           </Label>
-                          <Input id="documentNumber" name="documentNumber" defaultValue={editingTransaction?.documentNumber !== "-" ? editingTransaction?.documentNumber : ""} placeholder="Ex: NF-12345" />
+                          <Input
+                            id="documentNumber"
+                            name="documentNumber"
+                            value={formDocumentNumber}
+                            onChange={(e) => setFormDocumentNumber(e.target.value)}
+                            placeholder="Ex: NF-12345"
+                          />
                         </div>
                       </div>
 
@@ -2585,57 +2724,73 @@ export function Financeiro() {
 
                       <div className="grid gap-1.5">
                         <Label htmlFor="historico">Histórico / Detalhamento</Label>
-                        <Input id="historico" name="historico" defaultValue={editingTransaction?.historico} placeholder="Ex: Pagamento referente a material de limpeza para o retiro de jovens" />
-                      </div>
-
-                      <div className="grid gap-1.5">
-                        <Label htmlFor="receiptFile">Comprovante de Pagamento (Anexo)</Label>
-                        {comprovanteName && (
-                          <div className="text-xs text-emerald-600 mb-1 flex items-center justify-between bg-emerald-50 dark:bg-emerald-950/20 px-2 py-1 rounded">
-                            <span className="truncate max-w-[280px] font-medium">{comprovanteName}</span>
-                            <button type="button" className="text-red-500 hover:text-red-600 font-semibold text-xs ml-2" onClick={() => { setComprovanteData(null); setComprovanteName(null); }}>Remover</button>
-                          </div>
-                        )}
-                        <Input 
-                          id="receiptFile" 
-                          name="receiptFile" 
-                          type="file" 
-                          accept="image/*,.pdf" 
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) {
-                              setComprovanteName(file.name);
-                              setUploadProgress(0);
-                              
-                              let progress = 0;
-                              const interval = setInterval(() => {
-                                progress += 25;
-                                if (progress <= 100) setUploadProgress(progress);
-                              }, 150);
-
-                              const reader = new FileReader();
-                              reader.onloadend = () => {
-                                clearInterval(interval);
-                                setUploadProgress(100);
-                                setTimeout(() => {
-                                  setComprovanteData(reader.result as string);
-                                  setUploadProgress(null);
-                                  toast.success("Documento anexado com sucesso!");
-                                }, 300);
-                              };
-                              setTimeout(() => reader.readAsDataURL(file), 200);
-                            }
-                          }}
+                        <Input
+                          id="historico"
+                          name="historico"
+                          value={formHistorico}
+                          onChange={(e) => setFormHistorico(e.target.value)}
+                          placeholder="Ex: Pagamento referente a material de limpeza para o retiro de jovens"
                         />
-                      
-                        {uploadProgress !== null && (
-                          <div className="w-full bg-muted rounded-full h-1.5 mt-1">
-                            <div className="bg-primary h-1.5 rounded-full transition-all duration-300" style={{ width: `${uploadProgress}%` }}></div>
-                          </div>
-                        )}
                       </div>
                     </>
                   )}
+
+                  {/* Comprovante / Anexo (disponível para Entradas e Saídas) */}
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="receiptFile">Comprovante / Documento (Anexo Opcional)</Label>
+                    {comprovanteName && (
+                      <div className="text-xs text-emerald-600 mb-1 flex items-center justify-between bg-emerald-50 dark:bg-emerald-950/20 px-2 py-1 rounded">
+                        <span className="truncate max-w-[280px] font-medium">{comprovanteName}</span>
+                        <button
+                          type="button"
+                          className="text-red-500 hover:text-red-600 font-semibold text-xs ml-2"
+                          onClick={() => {
+                            setComprovanteData(null);
+                            setComprovanteName("");
+                          }}
+                        >
+                          Remover
+                        </button>
+                      </div>
+                    )}
+                    <Input 
+                      id="receiptFile" 
+                      name="receiptFile" 
+                      type="file" 
+                      accept="image/*,.pdf" 
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) {
+                          setComprovanteName(file.name);
+                          setUploadProgress(0);
+                          
+                          let progress = 0;
+                          const interval = setInterval(() => {
+                            progress += 25;
+                            if (progress <= 100) setUploadProgress(progress);
+                          }, 150);
+
+                          const reader = new FileReader();
+                          reader.onloadend = () => {
+                            clearInterval(interval);
+                            setUploadProgress(100);
+                            setTimeout(() => {
+                              setComprovanteData(reader.result as string);
+                              setUploadProgress(null);
+                              toast.success("Documento anexado com sucesso!");
+                            }, 300);
+                          };
+                          setTimeout(() => reader.readAsDataURL(file), 200);
+                        }
+                      }}
+                    />
+                  
+                    {uploadProgress !== null && (
+                      <div className="w-full bg-muted rounded-full h-1.5 mt-1">
+                        <div className="bg-primary h-1.5 rounded-full transition-all duration-300" style={{ width: `${uploadProgress}%` }}></div>
+                      </div>
+                    )}
+                  </div>
 
                   {/* Status e Vencimento */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-border/60">
@@ -2685,16 +2840,20 @@ export function Financeiro() {
                   </div>
                 </div>
                 <DialogFooter className="mt-2 pt-2 border-t flex flex-row justify-end gap-2">
-                  <Button type="button" variant="outline" onClick={() => setIsTransactionModalOpen(false)}>Cancelar</Button>
+                  <Button type="button" variant="outline" onClick={() => setIsTransactionModalOpen(false)} disabled={isSavingTransaction}>Cancelar</Button>
                   <Button 
                     type="submit"
-                    disabled={isMonthLockedHelper(closedMonths, transactionOpDate, selectedBranch || activeBranch)}
+                    disabled={isSavingTransaction || isMonthLockedHelper(closedMonths, transactionOpDate, selectedBranch || activeBranch)}
                     className={isMonthLockedHelper(closedMonths, transactionOpDate, selectedBranch || activeBranch) ? "bg-amber-700/80 hover:bg-amber-700 cursor-not-allowed text-white" : ""}
                     title={isMonthLockedHelper(closedMonths, transactionOpDate, selectedBranch || activeBranch) ? "Mês fechado e travado contra alterações" : undefined}
                   >
                     {isMonthLockedHelper(closedMonths, transactionOpDate, selectedBranch || activeBranch) ? (
                       <span className="flex items-center gap-1.5">
                         <Lock className="w-4 h-4" /> Mês Travado (Bloqueado)
+                      </span>
+                    ) : isSavingTransaction ? (
+                      <span className="flex items-center gap-1.5">
+                        <Loader2 className="w-4 h-4 animate-spin" /> Salvando...
                       </span>
                     ) : (
                       editingTransaction ? "Salvar Alterações" : "Salvar Transação"
@@ -2974,11 +3133,11 @@ export function Financeiro() {
                     >
                       {categoryFilter === "all"
                         ? "Todas as Categorias"
-                        : categories.find((c) => c.name === categoryFilter)?.name}
+                        : categoryFilter}
                       <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
                     </Button>
                   </PopoverTrigger>
-                  <PopoverContent className="w-[200px] p-0">
+                  <PopoverContent className="w-[220px] p-0">
                     <Command>
                       <CommandInput placeholder="Buscar categoria..." />
                       <CommandList>
@@ -2999,22 +3158,22 @@ export function Financeiro() {
                             />
                             Todas as Categorias
                           </CommandItem>
-                          {categories.map((c) => (
+                          {filterCategoryOptions.map((catName) => (
                             <CommandItem
-                              key={c.id}
-                              value={c.name}
-                              onSelect={(currentValue) => {
-                                setCategoryFilter(currentValue === categoryFilter ? "all" : c.name)
+                              key={catName}
+                              value={catName}
+                              onSelect={() => {
+                                setCategoryFilter(catName === categoryFilter ? "all" : catName)
                                 setOpenCategory(false)
                               }}
                             >
                               <Check
                                 className={cn(
                                   "mr-2 h-4 w-4",
-                                  categoryFilter === c.name ? "opacity-100" : "opacity-0"
+                                  categoryFilter === catName ? "opacity-100" : "opacity-0"
                                 )}
                               />
-                              {c.name}
+                              {catName}
                             </CommandItem>
                           ))}
                         </CommandGroup>
@@ -3198,7 +3357,7 @@ export function Financeiro() {
               {paginatedTransactions.length > 0 ? (
                 paginatedTransactions.map((t) => (
                   <TableRow key={t.id}>
-                    <TableCell className="col-print-data">{new Date(t.date).toLocaleDateString('pt-BR', { timeZone: 'UTC' })}</TableCell>
+                    <TableCell className="col-print-data">{formatLocalDateBR(t.date)}</TableCell>
                     <TableCell className="col-print-cheque font-mono text-xs">{t.documentNumber || "-"}</TableCell>
                     <TableCell className="col-print-nome font-medium">
                       {t.description}
@@ -3206,7 +3365,7 @@ export function Financeiro() {
                     </TableCell>
                     <TableCell className="col-print-banco">
                       {t.costCenter ? `${t.category} (${t.costCenter})` : t.category}
-                      {t.type === 'saida' && t.status === 'Pendente' && (
+                      {isExpenseTx(t) && t.status === 'Pendente' && (
                         <span className="ml-2 inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 print:hidden">Pendente</span>
                       )}
                     </TableCell>
@@ -3233,8 +3392,8 @@ export function Financeiro() {
                          <span className="text-slate-300">-</span>
                       )}
                     </TableCell>
-                    <TableCell className={`col-print-valor text-right font-semibold ${t.type === 'entrada' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
-                      {t.type === 'entrada' ? '+' : '-'} R$ {t.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                    <TableCell className={`col-print-valor text-right font-semibold ${isIncomeTx(t) ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
+                      {isIncomeTx(t) ? '+' : '-'} R$ {t.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                     </TableCell>
                     <TableCell className="text-right print:hidden">
                       {isMonthLockedHelper(closedMonths, t.date, t.branchId) ? (
@@ -3291,14 +3450,16 @@ export function Financeiro() {
                 {Object.entries(
                   filteredTransactions.reduce((acc: any, t) => {
                     const cat = t.category || "Sem Categoria";
-                    if (!acc[cat]) acc[cat] = { total: 0, count: 0, type: t.type };
-                    acc[cat].total += Number(t.amount || 0);
-                    acc[cat].count += 1;
+                    const nType = normalizeTxType(t.type);
+                    const key = `${nType}__${cat}`;
+                    if (!acc[key]) acc[key] = { cat, total: 0, count: 0, type: nType };
+                    acc[key].total += Number(t.amount || 0);
+                    acc[key].count += 1;
                     return acc;
                   }, {})
-                ).map(([cat, info]: any) => (
-                  <tr key={cat} className="border-b border-black">
-                    <td className="border border-black p-1 font-medium">{cat}</td>
+                ).map(([key, info]: any) => (
+                  <tr key={key} className="border-b border-black">
+                    <td className="border border-black p-1 font-medium">{info.cat}</td>
                     <td className="border border-black p-1 text-center">{info.type === 'entrada' ? 'Entrada' : 'Saída'}</td>
                     <td className="border border-black p-1 text-center">{info.count}</td>
                     <td className="border border-black p-1 text-right font-bold font-mono">
@@ -3353,19 +3514,27 @@ export function Financeiro() {
               {(financialAuditLogs.length > 0 ? financialAuditLogs : auditLogs.filter(log => log.action?.includes('Financeira')))
                 .slice(0, 10)
                 .map(log => (
-                  <TableRow key={log.id}>
+                  <TableRow key={log.id} className={log.status === 'failed' ? 'bg-red-50/40 dark:bg-red-950/10' : undefined}>
                     <TableCell className="text-muted-foreground whitespace-nowrap text-xs">
                       {log.createdAt?.toDate ? log.createdAt.toDate().toLocaleString('pt-BR') : new Date(log.date || log.timestamp || Date.now()).toLocaleString('pt-BR')}
                     </TableCell>
                     <TableCell>
-                      <span className={`inline-flex items-center rounded-md px-2 py-1 text-xs font-medium ring-1 ring-inset ${
-                        log.action?.includes('Exclusão') ? 'bg-red-50 text-red-700 ring-red-600/20' :
-                        log.action?.includes('Edição') || log.action?.includes('Alteração') ? 'bg-amber-50 text-amber-700 ring-amber-600/20' :
-                        'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
-                      }`}>
-                        {log.severity === 'critical' && <span className="mr-1 font-bold text-red-600">●</span>}
-                        {log.action}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`inline-flex items-center rounded-md px-2 py-1 text-xs font-medium ring-1 ring-inset ${
+                          log.status === 'failed' ? 'bg-red-100 text-red-800 ring-red-600/30' :
+                          log.action?.includes('Exclusão') ? 'bg-red-50 text-red-700 ring-red-600/20' :
+                          log.action?.includes('Edição') || log.action?.includes('Alteração') ? 'bg-amber-50 text-amber-700 ring-amber-600/20' :
+                          'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
+                        }`}>
+                          {log.severity === 'critical' && <span className="mr-1 font-bold text-red-600">●</span>}
+                          {log.action}
+                        </span>
+                        {log.status === 'failed' && (
+                          <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold bg-red-600 text-white">
+                            Não salvo
+                          </span>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell className="max-w-[340px] truncate text-xs" title={log.details}>
                       {log.details}
@@ -3410,8 +3579,10 @@ export function Financeiro() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="mt-4">
-            <Button variant="outline" onClick={() => setTransactionToDelete(null)}>Cancelar</Button>
-            <Button variant="destructive" onClick={executeDeleteTransaction}>Sim, Excluir</Button>
+            <Button variant="outline" onClick={() => setTransactionToDelete(null)} disabled={isDeletingTransaction}>Cancelar</Button>
+            <Button variant="destructive" onClick={executeDeleteTransaction} disabled={isDeletingTransaction}>
+              {isDeletingTransaction ? "Excluindo..." : "Sim, Excluir"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -3442,7 +3613,7 @@ export function Financeiro() {
         totalSaidas={totalSaidas}
         saldoAnterior={saldoAnterior}
         saldoAtual={saldoAtual}
-        totalTransacoes={branchTransactions.filter(t => t.date && t.date.substring(0, 7) === activeSummaryMonth).length}
+        totalTransacoes={branchTransactions.filter(t => normalizeIsoDate(t.date).substring(0, 7) === activeSummaryMonth).length}
         userName={user?.name || user?.email || "Administrador / Tesouraria"}
         userEmail={user?.email || ""}
         currentLockRecord={currentLockRecord}
@@ -3472,18 +3643,31 @@ export function Financeiro() {
         branchName={activeBranchName}
         churchTransactions={branchTransactions}
         onAddTransaction={async (newTxData) => {
+          const normalizedDate = normalizeIsoDate(newTxData.date) || getTodayLocalISO();
+          const targetBranch = newTxData.branchId || (activeBranch !== 'all' ? activeBranch : (branches[0]?.id || 'sede'));
+          if (isMonthLockedHelper(closedMonths, normalizedDate, targetBranch)) {
+            toast.error(`Mês de ${formatYearMonthDisplay(normalizedDate)} está travado. Destrave antes de conciliar lançamentos.`);
+            return;
+          }
+          const payload = {
+            ...newTxData,
+            date: normalizedDate,
+            dueDate: normalizeIsoDate(newTxData.dueDate) || normalizedDate,
+            type: normalizeTxType(newTxData.type),
+            branchId: targetBranch,
+            amount: roundCurrency(Number(newTxData.amount) || 0),
+          };
           try {
-            await addDoc(collection(db, "transactions"), {
-              ...newTxData,
+            const docRef = await addDoc(collection(db, "transactions"), {
+              ...payload,
               createdAt: serverTimestamp(),
             });
-            toast.success("Lançamento adicionado ao caixa!");
-          } catch (err) {
-            console.warn("Erro ao gravar no Firestore, salvando localmente:", err);
-            const newTx = { id: `local_${Date.now()}`, ...newTxData };
-            const updated = [newTx, ...transactions];
-            setTransactions(updated);
-            localStorage.setItem("churchTransactions", JSON.stringify(updated));
+            await logFinancialCreation({ ...payload, id: docRef?.id });
+            toast.success("Lançamento conciliado e gravado no caixa!");
+          } catch (err: any) {
+            console.error("Erro ao gravar conciliação no Firestore:", err);
+            await logAction("Conciliação Bancária", `Falha ao gravar lançamento conciliado: ${err?.message || "Erro"}`, user?.name || "Desconhecido", "failed", err?.message);
+            toast.error("Não foi possível gravar no banco de dados. Nenhuma alteração foi salva.");
           }
         }}
       />

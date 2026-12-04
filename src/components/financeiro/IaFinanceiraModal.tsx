@@ -43,6 +43,7 @@ import {
 import { toast } from "sonner";
 import { db } from "@/lib/firebase";
 import { collection, addDoc, serverTimestamp } from "@/lib/sandboxFirestore";
+import { getTodayLocalISO, normalizeIsoDate, normalizeTxType, roundCurrency } from "@/lib/financialUtils";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { drawSafeChurchReportHeader, drawFinancialReportSignatures, getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
@@ -157,9 +158,9 @@ export function IaFinanceiraModal({
       const data = await res.json();
 
       setOcrResult({
-        type: data.type || "saida",
-        amount: Number(data.amount) || 0,
-        date: data.date || new Date().toISOString().split("T")[0],
+        type: normalizeTxType(data.type || "saida"),
+        amount: roundCurrency(Number(data.amount) || 0),
+        date: normalizeIsoDate(data.date) || getTodayLocalISO(),
         supplier: data.supplier || "",
         category: data.category || "Outros",
         description: data.description || "Pagamento / Comprovante",
@@ -192,9 +193,9 @@ export function IaFinanceiraModal({
     try {
       setIsSavingOcrTx(true);
       const txPayload = {
-        type: ocrResult.type || "saida",
-        amount: Number(ocrResult.amount) || 0,
-        date: ocrResult.date || new Date().toISOString().split("T")[0],
+        type: normalizeTxType(ocrResult.type || "saida"),
+        amount: roundCurrency(Number(ocrResult.amount) || 0),
+        date: normalizeIsoDate(ocrResult.date) || getTodayLocalISO(),
         supplier: ocrResult.supplier || "",
         category: ocrResult.category || "Despesas Gerais",
         description: ocrResult.description,

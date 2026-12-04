@@ -12,6 +12,14 @@ import { useBranch } from "@/contexts/BranchContext";
 import { matchesBranch, isSedeBranch } from "@/lib/branchUtils";
 import { parseFirestoreDate } from "@/lib/dateUtils";
 import { MetricCard } from "@/components/common/MetricCard";
+import {
+  getTodayLocalISO,
+  isExpenseTx,
+  isIncomeTx,
+  isTitheCategory,
+  normalizeIsoDate,
+  roundCurrency,
+} from "@/lib/financialUtils";
 
 interface SummaryCardsProps {
   activeBranch?: string;
@@ -130,64 +138,74 @@ export function SummaryCards({
     const memberActiveRatio = totalMembers > 0 ? Math.round((activeMembers / totalMembers) * 100) : 100;
 
     // 2. Receitas & Despesas do Mês
-    const thisMonthTxs = branchTransactions.filter((t) => t.date && t.date.startsWith(currentYearMonth));
-    const prevMonthTxs = branchTransactions.filter((t) => t.date && t.date.startsWith(prevYearMonth));
+    const thisMonthTxs = branchTransactions.filter((t) => normalizeIsoDate(t.date).startsWith(currentYearMonth));
+    const prevMonthTxs = branchTransactions.filter((t) => normalizeIsoDate(t.date).startsWith(prevYearMonth));
 
-    const revenuesThisMonth = thisMonthTxs
-      .filter((t) => t.type === "entrada" || t.type === "income")
-      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+    const revenuesThisMonth = roundCurrency(
+      thisMonthTxs
+        .filter((t) => isIncomeTx(t))
+        .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+    );
 
-    const revenuesPrevMonth = prevMonthTxs
-      .filter((t) => t.type === "entrada" || t.type === "income")
-      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+    const revenuesPrevMonth = roundCurrency(
+      prevMonthTxs
+        .filter((t) => isIncomeTx(t))
+        .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+    );
 
     const revenueGrowth =
       revenuesPrevMonth > 0
         ? ((revenuesThisMonth - revenuesPrevMonth) / revenuesPrevMonth) * 100
         : 0;
 
-    const expensesThisMonth = thisMonthTxs
-      .filter((t) => t.type === "saida" || t.type === "expense")
-      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+    const expensesThisMonth = roundCurrency(
+      thisMonthTxs
+        .filter((t) => isExpenseTx(t))
+        .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+    );
 
-    const expensesPrevMonth = prevMonthTxs
-      .filter((t) => t.type === "saida" || t.type === "expense")
-      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+    const expensesPrevMonth = roundCurrency(
+      prevMonthTxs
+        .filter((t) => isExpenseTx(t))
+        .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+    );
 
     const expenseGrowth =
       expensesPrevMonth > 0
         ? ((expensesThisMonth - expensesPrevMonth) / expensesPrevMonth) * 100
         : 0;
 
-    const dizimosAmount = thisMonthTxs
-      .filter(
-        (t) =>
-          (t.type === "entrada" || t.type === "income") &&
-          (t.category || "").toLowerCase().includes("dízimo")
-      )
-      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+    const dizimosAmount = roundCurrency(
+      thisMonthTxs
+        .filter((t) => isIncomeTx(t) && isTitheCategory(t.category))
+        .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+    );
 
     // 3. Pendências
     const pendingBillsToPay = branchTransactions.filter(
-      (t) => (t.type === "saida" || t.type === "expense") && t.status === "Pendente"
+      (t) => isExpenseTx(t) && t.status === "Pendente"
     );
-    const pendingToPayAmount = pendingBillsToPay.reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+    const pendingToPayAmount = roundCurrency(pendingBillsToPay.reduce((acc, t) => acc + (Number(t.amount) || 0), 0));
 
-    const todayStr = now.toISOString().split("T")[0];
+    const todayStr = getTodayLocalISO();
     const overdueBillsCount = pendingBillsToPay.filter((t) => {
-      const dueDate = t.dueDate || t.date;
-      return dueDate && dueDate < todayStr;
+      const dueDate = normalizeIsoDate(t.dueDate || t.date);
+      return Boolean(dueDate && dueDate < todayStr);
     }).length;
 
     // 4. Saldo
-    const netMonth = revenuesThisMonth - expensesThisMonth;
-    const totalInAll = branchTransactions
-      .filter((t) => t.type === "entrada" || t.type === "income")
-      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
-    const totalOutAll = branchTransactions
-      .filter((t) => t.type === "saida" || t.type === "expense")
-      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
-    const accumulatedBalance = totalInAll - totalOutAll;
+    const netMonth = roundCurrency(revenuesThisMonth - expensesThisMonth);
+    const totalInAll = roundCurrency(
+      branchTransactions
+        .filter((t) => isIncomeTx(t))
+        .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+    );
+    const totalOutAll = roundCurrency(
+      branchTransactions
+        .filter((t) => isExpenseTx(t))
+        .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+    );
+    const accumulatedBalance = roundCurrency(totalInAll - totalOutAll);
 
     const commitmentRate =
       revenuesThisMonth > 0

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { matchesBranch } from "@/lib/branchUtils";
 import { Branch } from "@/contexts/BranchContext";
+import { isExpenseTx, isIncomeTx, isTitheCategory, normalizeIsoDate, normalizeTxType } from "@/lib/financialUtils";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   ResponsiveContainer,
@@ -108,7 +109,7 @@ export function FinancialRechartsPanel({
       const uniqueMonthKeys = new Set<string>();
       filteredTransactions.forEach(t => {
         if (!t.date) return;
-        const dStr = typeof t.date === "string" ? t.date : "";
+        const dStr = normalizeIsoDate(t.date);
         if (dStr.length >= 7) {
           uniqueMonthKeys.add(dStr.substring(0, 7));
         }
@@ -158,7 +159,7 @@ export function FinancialRechartsPanel({
     // Populate with transaction data
     filteredTransactions.forEach(t => {
       if (!t.date) return;
-      const dStr = typeof t.date === "string" ? t.date : "";
+      const dStr = normalizeIsoDate(t.date);
       if (dStr.length < 7) return;
 
       const mKey = dStr.substring(0, 7);
@@ -166,15 +167,14 @@ export function FinancialRechartsPanel({
       if (!entry) return;
 
       const amt = Number(t.amount) || 0;
-      if (t.type === "entrada") {
+      if (isIncomeTx(t)) {
         entry.receitas += amt;
-        const cat = (t.category || "").toLowerCase();
-        if (cat.includes("dízimo") || cat.includes("dizimo")) {
+        if (isTitheCategory(t.category)) {
           entry.dizimos += amt;
         } else {
           entry.ofertas += amt;
         }
-      } else if (t.type === "saida") {
+      } else if (isExpenseTx(t)) {
         entry.despesas += amt;
       }
     });
@@ -246,11 +246,11 @@ export function FinancialRechartsPanel({
     const map = new Map<string, number>();
 
     filteredTransactions.forEach(t => {
-      if (t.type !== (categoryView === "despesas" ? "saida" : "entrada")) return;
+      if (normalizeTxType(t.type) !== (categoryView === "despesas" ? "saida" : "entrada")) return;
 
       // Filter within the months present in monthlyData
       if (periodFilter !== "all") {
-        const dStr = typeof t.date === "string" ? t.date : "";
+        const dStr = normalizeIsoDate(t.date);
         const mKey = dStr.substring(0, 7);
         if (!monthlyData.some(m => m.rawMonthKey === mKey)) return;
       }

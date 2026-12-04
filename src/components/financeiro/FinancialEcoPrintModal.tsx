@@ -10,6 +10,7 @@ import { getRegisteredChurchLogo, drawChurchLogoInPdf, drawSafeChurchReportHeade
 import { getResolvedReportChurchConfig } from "@/lib/churchConfigHelper"
 import { mergeChurchConfigs } from "@/lib/churchConfigSync"
 import { useBranch } from "@/contexts/BranchContext"
+import { dateToLocalISO, formatLocalDateBR, isIncomeTx, normalizeIsoDate, normalizeTxType, roundCurrency } from "@/lib/financialUtils"
 import { isDemoSession, getDemoChurchName } from "@/lib/demoSandbox"
 import jsPDF from "jspdf"
 import autoTable from "jspdf-autotable"
@@ -85,8 +86,8 @@ export function FinancialEcoPrintModal({
   
   // Date range filters (default to current month)
   const now = new Date()
-  const firstDay = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split("T")[0]
-  const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split("T")[0]
+  const firstDay = dateToLocalISO(new Date(now.getFullYear(), now.getMonth(), 1))
+  const lastDay = dateToLocalISO(new Date(now.getFullYear(), now.getMonth() + 1, 0))
   
   const [startDate, setStartDate] = useState(firstDay)
   const [endDate, setEndDate] = useState(lastDay)
@@ -96,11 +97,11 @@ export function FinancialEcoPrintModal({
     setPeriodPreset(val)
     const cur = new Date()
     if (val === "current_month") {
-      setStartDate(new Date(cur.getFullYear(), cur.getMonth(), 1).toISOString().split("T")[0])
-      setEndDate(new Date(cur.getFullYear(), cur.getMonth() + 1, 0).toISOString().split("T")[0])
+      setStartDate(dateToLocalISO(new Date(cur.getFullYear(), cur.getMonth(), 1)))
+      setEndDate(dateToLocalISO(new Date(cur.getFullYear(), cur.getMonth() + 1, 0)))
     } else if (val === "prev_month") {
-      setStartDate(new Date(cur.getFullYear(), cur.getMonth() - 1, 1).toISOString().split("T")[0])
-      setEndDate(new Date(cur.getFullYear(), cur.getMonth(), 0).toISOString().split("T")[0])
+      setStartDate(dateToLocalISO(new Date(cur.getFullYear(), cur.getMonth() - 1, 1)))
+      setEndDate(dateToLocalISO(new Date(cur.getFullYear(), cur.getMonth(), 0)))
     } else if (val === "year") {
       setStartDate(`${cur.getFullYear()}-01-01`)
       setEndDate(`${cur.getFullYear()}-12-31`)
@@ -138,28 +139,30 @@ export function FinancialEcoPrintModal({
   const filteredList = useMemo(() => {
     return transactions.filter(t => {
       // Type
-      if (filterType !== "all" && t.type !== filterType) return false
+      if (filterType !== "all" && normalizeTxType(t.type) !== filterType) return false
       
       // Date range
-      if (t.date) {
-        const itemDate = t.date.split("T")[0]
+      const itemDate = normalizeIsoDate(t.date)
+      if (itemDate) {
         if (startDate && itemDate < startDate) return false
         if (endDate && itemDate > endDate) return false
       }
       return true
     }).sort((a, b) => {
-      if (sortOrder === "data-desc") return (b.date || "").localeCompare(a.date || "")
+      const dateA = normalizeIsoDate(a.date)
+      const dateB = normalizeIsoDate(b.date)
+      if (sortOrder === "data-desc") return dateB.localeCompare(dateA)
       if (sortOrder === "nome-asc") {
         const cmp = resolveSortDescription(a).localeCompare(resolveSortDescription(b), "pt-BR", { sensitivity: "base" })
-        return cmp !== 0 ? cmp : (a.date || "").localeCompare(b.date || "")
+        return cmp !== 0 ? cmp : dateA.localeCompare(dateB)
       }
       if (sortOrder === "nome-desc") {
         const cmp = resolveSortDescription(b).localeCompare(resolveSortDescription(a), "pt-BR", { sensitivity: "base" })
-        return cmp !== 0 ? cmp : (b.date || "").localeCompare(a.date || "")
+        return cmp !== 0 ? cmp : dateB.localeCompare(dateA)
       }
       if (sortOrder === "valor-desc") return (Number(b.amount) || 0) - (Number(a.amount) || 0)
       if (sortOrder === "valor-asc") return (Number(a.amount) || 0) - (Number(b.amount) || 0)
-      return (a.date || "").localeCompare(b.date || "")
+      return dateA.localeCompare(dateB)
     })
   }, [transactions, filterType, startDate, endDate, sortOrder, fornecedores, members])
 
@@ -169,13 +172,15 @@ export function FinancialEcoPrintModal({
     let saidas = 0
     filteredList.forEach(t => {
       const val = Number(t.amount) || 0
-      if (t.type === "entrada" || t.type === "income") entradas += val
+      if (isIncomeTx(t)) entradas += val
       else saidas += val
     })
+    entradas = roundCurrency(entradas)
+    saidas = roundCurrency(saidas)
     return {
       entradas,
       saidas,
-      saldo: entradas - saidas,
+      saldo: roundCurrency(entradas - saidas),
       count: filteredList.length
     }
   }, [filteredList])
@@ -282,9 +287,9 @@ export function FinancialEcoPrintModal({
       if (reportFormat === "analitico") {
         // Colunas categoria e status removidas da tabela principal (Anexo 4); exibir apenas descrição da saída sem fornecedor
         const bodyRows = filteredList.map(t => {
-          const isEntrada = t.type === 'entrada' || t.type === 'income'
+          const isEntrada = isIncomeTx(t)
           return [
-            t.date ? new Date(t.date).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : '-',
+            formatLocalDateBR(t.date),
             t.documentNumber && t.documentNumber !== '-' ? t.documentNumber : 'S/N',
             isEntrada ? 'ENTRADA' : 'SAÍDA',
             getDisplayDescription(t),
@@ -647,11 +652,11 @@ export function FinancialEcoPrintModal({
                       </tr>
                     ) : (
                       filteredList.map((t, idx) => {
-                        const isEntrada = t.type === "entrada" || t.type === "income"
+                        const isEntrada = isIncomeTx(t)
                         return (
                           <tr key={t.id || idx} className="border-b border-black">
                             <td className="border border-black p-1 text-center font-mono">
-                              {t.date ? new Date(t.date + "T12:00:00").toLocaleDateString("pt-BR") : "-"}
+                              {formatLocalDateBR(t.date)}
                             </td>
                             <td className="border border-black p-1 text-center font-mono text-[8.5px]">
                               {t.documentNumber && t.documentNumber !== '-' ? t.documentNumber : 'S/N'}

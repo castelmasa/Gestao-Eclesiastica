@@ -29,6 +29,17 @@ import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
 import { useBranch } from "@/contexts/BranchContext";
 import { matchesBranch } from "@/lib/branchUtils";
+import { logAction } from "@/lib/audit";
+import { subscribeToClosedMonths, isMonthLockedHelper, ClosedFinancialMonth, formatYearMonthDisplay } from "@/lib/closedMonthsHelper";
+import {
+  formatLocalDateBR,
+  getTodayLocalISO,
+  isExpenseTx,
+  normalizeIsoDate,
+  parseCurrencyInput,
+  parseLocalDate,
+  roundCurrency,
+} from "@/lib/financialUtils";
 
 interface Transaction {
   id: string;
@@ -59,6 +70,13 @@ export function PendingBillsAlerts({ transactions, onRefresh }: PendingBillsAler
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [markingId, setMarkingId] = useState<string | null>(null);
 
+  const [closedMonths, setClosedMonths] = useState<ClosedFinancialMonth[]>([]);
+
+  React.useEffect(() => {
+    const unsub = subscribeToClosedMonths(setClosedMonths);
+    return () => unsub();
+  }, []);
+
   // Parse pending items
   const pendingItems = useMemo(() => {
     const today = new Date();
@@ -66,28 +84,18 @@ export function PendingBillsAlerts({ transactions, onRefresh }: PendingBillsAler
 
     return transactions
       .filter(t => {
-        // Pending status
-        const isPending = t.status === 'Pendente' || (!t.status && t.type === 'saida');
-        // If branch filter is active
+        // Somente movimentações explicitamente marcadas como Pendente
+        const isPending = t.status === 'Pendente';
         if (!matchesBranch(t, activeBranch, branches)) {
           return false;
         }
         return isPending;
       })
       .map(t => {
-        // Standardize type
-        const isExpense = t.type === 'saida' || t.type === 'expense';
+        const isExpense = isExpenseTx(t);
         const dateStr = t.dueDate || t.date;
-        
-        // Parse date
-        let dueDateObj: Date;
-        if (dateStr.includes('/')) {
-          const [d, m, y] = dateStr.split('/');
-          dueDateObj = new Date(parseInt(y), parseInt(m) - 1, parseInt(d));
-        } else {
-          dueDateObj = new Date(dateStr + (dateStr.length === 10 ? 'T00:00:00' : ''));
-        }
-        dueDateObj.setHours(0, 0, 0, 0);
+        const parsedDue = parseLocalDate(dateStr) || new Date();
+        const dueDateObj = new Date(parsedDue.getFullYear(), parsedDue.getMonth(), parsedDue.getDate(), 0, 0, 0);
 
         const diffTime = dueDateObj.getTime() - today.getTime();
         const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -99,6 +107,7 @@ export function PendingBillsAlerts({ transactions, onRefresh }: PendingBillsAler
 
         return {
           ...t,
+          amount: roundCurrency(Number(t.amount) || 0),
           isExpense,
           dueDateObj,
           diffDays,
@@ -106,7 +115,7 @@ export function PendingBillsAlerts({ transactions, onRefresh }: PendingBillsAler
         };
       })
       .sort((a, b) => a.diffDays - b.diffDays);
-  }, [transactions, activeBranch]);
+  }, [transactions, activeBranch, branches]);
 
   // Totals calculations
   const stats = useMemo(() => {
@@ -140,6 +149,12 @@ export function PendingBillsAlerts({ transactions, onRefresh }: PendingBillsAler
 
   // Quick action: settle bill
   const handleMarkAsSettled = async (item: typeof pendingItems[0]) => {
+    const itemIsoDate = normalizeIsoDate(item.date || item.dueDate);
+    if (itemIsoDate && isMonthLockedHelper(closedMonths, itemIsoDate, item.branchId)) {
+      toast.error(`Baixa bloqueada: o mês de ${formatYearMonthDisplay(itemIsoDate)} está FECHADO e TRAVADO.`);
+      return;
+    }
+
     try {
       setMarkingId(item.id);
       const txRef = doc(db, "transactions", item.id);
@@ -149,6 +164,13 @@ export function PendingBillsAlerts({ transactions, onRefresh }: PendingBillsAler
         settledBy: user?.name || "Administrador"
       });
 
+      await logAction(
+        "Edição Financeira (Baixa)",
+        `Baixa de ${item.isExpense ? "conta a pagar" : "conta a receber"}: "${item.description}" no valor de R$ ${item.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}. Status: Pendente → Pago.`,
+        user?.name || "Administrador",
+        "success"
+      );
+
       toast.success(
         item.isExpense 
           ? `Conta "${item.description}" marcada como PAGA com sucesso!` 
@@ -157,7 +179,14 @@ export function PendingBillsAlerts({ transactions, onRefresh }: PendingBillsAler
       if (onRefresh) onRefresh();
     } catch (err: any) {
       console.error(err);
-      toast.error("Não foi possível atualizar o status da conta.");
+      await logAction(
+        "Edição Financeira (Baixa)",
+        `Falha ao dar baixa em "${item.description}": ${err?.message || "Erro no banco"}`,
+        user?.name || "Administrador",
+        "failed",
+        err?.message
+      );
+      toast.error("Não foi possível atualizar o status da conta no banco de dados.");
     } finally {
       setMarkingId(null);
     }
@@ -170,15 +199,21 @@ export function PendingBillsAlerts({ transactions, onRefresh }: PendingBillsAler
     const formData = new FormData(e.currentTarget);
 
     const type = formData.get("billType") as "saida" | "entrada";
-    const description = formData.get("description") as string;
-    const amountStr = (formData.get("amount") as string).replace(',', '.');
-    const amount = parseFloat(amountStr);
-    const dueDate = formData.get("dueDate") as string;
-    const category = formData.get("category") as string;
-    const supplier = formData.get("supplier") as string;
+    const description = ((formData.get("description") as string) || "").trim();
+    const amount = roundCurrency(parseCurrencyInput(formData.get("amount")));
+    const dueDate = normalizeIsoDate(formData.get("dueDate")) || getTodayLocalISO();
+    const category = (formData.get("category") as string) || "";
+    const supplier = ((formData.get("supplier") as string) || "").trim();
+    const targetBranch = activeBranch !== 'all' ? activeBranch : (branches[0]?.id || 'sede');
 
-    if (!description || isNaN(amount) || !dueDate) {
-      toast.error("Preencha todos os campos obrigatórios.");
+    if (!description || amount <= 0 || !dueDate) {
+      toast.error("Preencha descrição, data e um valor maior que zero.");
+      setIsSubmitting(false);
+      return;
+    }
+
+    if (isMonthLockedHelper(closedMonths, dueDate, targetBranch)) {
+      toast.error(`Operação bloqueada: o mês de ${formatYearMonthDisplay(dueDate)} está FECHADO e TRAVADO.`);
       setIsSubmitting(false);
       return;
     }
@@ -192,18 +227,32 @@ export function PendingBillsAlerts({ transactions, onRefresh }: PendingBillsAler
         date: dueDate,
         dueDate,
         category: category || (type === 'saida' ? "Contas a Pagar" : "Contas a Receber"),
-        supplier: supplier || "",
-        branchId: activeBranch !== 'all' ? activeBranch : 'default_branch',
+        supplier,
+        branchId: targetBranch,
         createdAt: serverTimestamp(),
         createdBy: user?.name || "Administrador"
       });
 
+      await logAction(
+        "Criação Financeira (Pendência)",
+        `Pendência (${type === "saida" ? "A Pagar" : "A Receber"}): "${description}" no valor de R$ ${amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} com vencimento em ${formatLocalDateBR(dueDate)}.`,
+        user?.name || "Administrador",
+        "success"
+      );
+
       toast.success("Nova pendência financeira registrada com sucesso!");
       setIsNewBillDialogOpen(false);
       if (onRefresh) onRefresh();
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      toast.error("Erro ao registrar a pendência.");
+      await logAction(
+        "Criação Financeira (Pendência)",
+        `Falha ao registrar pendência "${description}": ${err?.message || "Erro no banco"}`,
+        user?.name || "Administrador",
+        "failed",
+        err?.message
+      );
+      toast.error("Erro ao registrar a pendência no banco de dados.");
     } finally {
       setIsSubmitting(false);
     }
@@ -273,11 +322,11 @@ export function PendingBillsAlerts({ transactions, onRefresh }: PendingBillsAler
                     <div className="grid grid-cols-2 gap-3">
                       <div className="grid gap-2">
                         <Label htmlFor="amount">Valor (R$) *</Label>
-                        <Input id="amount" name="amount" type="number" step="0.01" min="0" placeholder="0,00" required />
+                        <Input id="amount" name="amount" type="text" inputMode="decimal" placeholder="0,00" required />
                       </div>
                       <div className="grid gap-2">
                         <Label htmlFor="dueDate">Vencimento *</Label>
-                        <Input id="dueDate" name="dueDate" type="date" required defaultValue={new Date().toISOString().split('T')[0]} />
+                        <Input id="dueDate" name="dueDate" type="date" required defaultValue={getTodayLocalISO()} />
                       </div>
                     </div>
 
@@ -504,7 +553,7 @@ export function PendingBillsAlerts({ transactions, onRefresh }: PendingBillsAler
                       <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground mt-1">
                         <span className="flex items-center gap-1 font-medium text-foreground/80">
                           <Calendar className="h-3 w-3 text-muted-foreground" />
-                          Vencimento: {item.dueDateObj.toLocaleDateString('pt-BR', { timeZone: 'UTC' })}
+                          Vencimento: {formatLocalDateBR(item.dueDateObj)}
                         </span>
                         {item.category && (
                           <span className="bg-muted px-2 py-0.5 rounded-md text-[11px]">

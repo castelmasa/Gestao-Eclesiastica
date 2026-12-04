@@ -14,6 +14,7 @@ import { useBranch } from "@/contexts/BranchContext"
 import { db } from "@/lib/firebase"
 import { collection, onSnapshot, query, where, getDocs, addDoc } from "@/lib/sandboxFirestore"
 import { parseFirestoreDate } from "@/lib/dateUtils";
+import { isExpenseTx, isIncomeTx, parseLocalDate, roundCurrency } from "@/lib/financialUtils";
 import { matchesBranch, isSedeBranch } from "@/lib/branchUtils";
 import { drawSafeChurchReportHeader } from "@/lib/churchLogoHelper";
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
@@ -24,6 +25,7 @@ import { BirthdaysCard } from "@/components/dashboard/BirthdaysCard";
 import { RevenueEvolutionChart } from "@/components/dashboard/RevenueEvolutionChart";
 import { MemberGrowthChart } from "@/components/dashboard/MemberGrowthChart";
 import { MonthlyFinancialComparisonChart } from "@/components/dashboard/MonthlyFinancialComparisonChart";
+import { DashboardEntradasCategoryCard } from "@/components/dashboard/DashboardEntradasCategoryCard";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
@@ -180,15 +182,14 @@ export function Dashboard() {
     const realMonth = new Date().getMonth();
     const realYear = new Date().getFullYear();
     const hasCurrentMonthData = filteredTransactions.some(t => {
-      if (!t.date) return false;
-      const d = t.date.toDate ? t.date.toDate() : new Date(t.date);
-      return d.getMonth() === realMonth && d.getFullYear() === realYear;
+      const d = parseLocalDate(t.date);
+      return Boolean(d && d.getMonth() === realMonth && d.getFullYear() === realYear);
     });
 
     if (!hasCurrentMonthData) {
       const sortedDates = filteredTransactions
-        .map(t => (t.date?.toDate ? t.date.toDate() : new Date(t.date)))
-        .filter(d => !isNaN(d.getTime()))
+        .map(t => parseLocalDate(t.date))
+        .filter((d): d is Date => d !== null && !isNaN(d.getTime()))
         .sort((a, b) => b.getTime() - a.getTime());
       
       if (sortedDates.length > 0) {
@@ -204,25 +205,28 @@ export function Dashboard() {
   // Analytics Calculations
   const stats = useMemo(() => {
     const monthTrans = filteredTransactions.filter(t => {
-      if (!t.date) return false;
-      const d = t.date.toDate ? t.date.toDate() : new Date(t.date);
-      return d.getMonth() === selectedMonth && d.getFullYear() === selectedYear;
+      const d = parseLocalDate(t.date);
+      return Boolean(d && d.getMonth() === selectedMonth && d.getFullYear() === selectedYear);
     });
 
-    const receitas = monthTrans
-      .filter(t => t.type === 'income' || t.type === 'entrada')
-      .reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
-    const despesas = monthTrans
-      .filter(t => t.type === 'expense' || t.type === 'saida')
-      .reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
-    const saldo = receitas - despesas;
+    const receitas = roundCurrency(
+      monthTrans
+        .filter(t => isIncomeTx(t))
+        .reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0)
+    );
+    const despesas = roundCurrency(
+      monthTrans
+        .filter(t => isExpenseTx(t))
+        .reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0)
+    );
+    const saldo = roundCurrency(receitas - despesas);
     
     const meta = 50000; // Configurable later
     const progress = Math.min((receitas / meta) * 100, 100);
 
     // Group expenses by category
     const expByCategory = monthTrans
-      .filter(t => t.type === 'expense' || t.type === 'saida')
+      .filter(t => isExpenseTx(t))
       .reduce((acc: any, curr) => {
         const cat = curr.category || 'Outros';
         acc[cat] = (acc[cat] || 0) + (Number(curr.amount) || 0);
@@ -581,6 +585,14 @@ export function Dashboard() {
           <FinancialSummaryCards 
             transactions={filteredTransactions} 
             activeBranch={activeBranch} 
+            selectedMonth={selectedMonth}
+            selectedYear={selectedYear}
+          />
+
+          {/* 1.1 Consulta de Entradas por Categoria */}
+          <DashboardEntradasCategoryCard
+            transactions={filteredTransactions}
+            activeBranch={activeBranch}
             selectedMonth={selectedMonth}
             selectedYear={selectedYear}
           />

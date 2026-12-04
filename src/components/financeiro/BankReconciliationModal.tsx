@@ -43,6 +43,7 @@ import {
   ReconciliationResult,
 } from "@/lib/bankReconciliationHelper";
 import { downloadElementAsPdf, openElementInNewTabForPrint } from "@/lib/printUtils";
+import { formatLocalDateBR } from "@/lib/financialUtils";
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
 import { useBranch } from "@/contexts/BranchContext";
@@ -471,7 +472,7 @@ export function BankReconciliationModal({
                           reconciliationResult.missingInChurchItems.map((tx) => (
                             <TableRow key={tx.id} className="hover:bg-amber-500/5">
                               <TableCell className="text-xs font-medium">
-                                {new Date(tx.date).toLocaleDateString("pt-BR", { timeZone: "UTC" })}
+                                {formatLocalDateBR(tx.date)}
                               </TableCell>
                               <TableCell className="text-xs">
                                 <span className="font-semibold block">{tx.description}</span>
@@ -546,7 +547,7 @@ export function BankReconciliationModal({
                           reconciliationResult.matchedItems.map(({ statementTx, churchTx }) => (
                             <TableRow key={statementTx.id}>
                               <TableCell className="text-xs">
-                                {new Date(statementTx.date).toLocaleDateString("pt-BR", { timeZone: "UTC" })}
+                                {formatLocalDateBR(statementTx.date)}
                               </TableCell>
                               <TableCell className="text-xs font-medium">
                                 {statementTx.description}
@@ -595,7 +596,7 @@ export function BankReconciliationModal({
                           reconciliationResult.missingInBankItems.map((chTx) => (
                             <TableRow key={chTx.id}>
                               <TableCell className="text-xs">
-                                {chTx.date ? new Date(chTx.date).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "-"}
+                                {formatLocalDateBR(chTx.date)}
                               </TableCell>
                               <TableCell className="text-xs font-medium">
                                 {chTx.description}
@@ -636,7 +637,7 @@ export function BankReconciliationModal({
                         {statementData.transactions.map((tx) => (
                           <TableRow key={tx.id}>
                             <TableCell className="text-xs">
-                              {new Date(tx.date).toLocaleDateString("pt-BR", { timeZone: "UTC" })}
+                              {formatLocalDateBR(tx.date)}
                             </TableCell>
                             <TableCell className="text-xs font-medium">
                               {tx.description}
@@ -713,7 +714,7 @@ export function BankReconciliationModal({
                   <tbody>
                     {statementData.transactions.map((tx) => (
                       <tr key={tx.id} className="border-b border-slate-300">
-                        <td className="border border-slate-400 p-1">{new Date(tx.date).toLocaleDateString("pt-BR", { timeZone: "UTC" })}</td>
+                        <td className="border border-slate-400 p-1">{formatLocalDateBR(tx.date)}</td>
                         <td className="border border-slate-400 p-1 font-medium">{tx.description}</td>
                         <td className="border border-slate-400 p-1 text-center">{tx.type === "entrada" ? "Crédito" : "Débito"}</td>
                         <td className="border border-slate-400 p-1 text-right font-mono">R$ {tx.amount.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</td>

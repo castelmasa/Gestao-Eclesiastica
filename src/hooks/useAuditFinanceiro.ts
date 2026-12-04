@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { db } from "@/lib/firebase";
 import { collection, addDoc, serverTimestamp, query, orderBy, limit, onSnapshot } from "@/lib/sandboxFirestore";
 import { useAuth } from "@/contexts/AuthContext";
-import { toast } from "sonner";
+import { isIncomeTx, normalizeIsoDate, normalizeTxType, roundCurrency } from "@/lib/financialUtils";
 
 export interface FinancialAuditLog {
   id: string;
@@ -24,6 +24,20 @@ export interface FinancialAuditLog {
   };
 }
 
+function isFinancialAuditAction(action: string): boolean {
+  const act = (action || "").toLowerCase();
+  return (
+    act.includes("financeir") ||
+    act.includes("transação") ||
+    act.includes("exclusão") ||
+    act.includes("edição") ||
+    act.includes("baixa") ||
+    act.includes("fechamento") ||
+    act.includes("destravamento") ||
+    act.includes("conciliação")
+  );
+}
+
 export function useAuditFinanceiro() {
   const { user } = useAuth();
   const [financialAuditLogs, setFinancialAuditLogs] = useState<FinancialAuditLog[]>([]);
@@ -40,34 +54,26 @@ export function useAuditFinanceiro() {
           q,
           (snapshot) => {
             const list: FinancialAuditLog[] = [];
-            snapshot.forEach((doc) => {
-              const data = doc.data();
+            snapshot.forEach((docSnap) => {
+              const data = docSnap.data();
               const action = data.action || "";
-              const isFinancial =
-                action.toLowerCase().includes("financeir") ||
-                action.toLowerCase().includes("transação") ||
-                action.toLowerCase().includes("exclusão") ||
-                action.toLowerCase().includes("edição");
-
-              if (isFinancial) {
+              if (isFinancialAuditAction(action)) {
                 list.push({
-                  id: doc.id,
+                  id: docSnap.id,
                   date: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : data.date || new Date().toISOString(),
                   action: data.action,
                   details: data.details,
                   user: data.user,
-                  status: data.status || "success",
+                  status: data.status === "failed" ? "failed" : "success",
                   isCritical: !!data.isCritical,
                   metadata: data.metadata || (data.before || data.after ? { before: data.before, after: data.after } : undefined)
                 });
               }
             });
 
-            // Se o Firestore tiver dados, atualiza
             if (list.length > 0) {
               setFinancialAuditLogs(list);
               setIsLoadingLogs(false);
-              return;
             }
           },
           (error) => {
@@ -85,13 +91,11 @@ export function useAuditFinanceiro() {
         const raw = localStorage.getItem("churchAuditLogs");
         if (raw) {
           const parsed = JSON.parse(raw);
-          const financial = parsed
-            .filter((l: any) => {
-              const act = (l.action || "").toLowerCase();
-              return act.includes("financeir") || act.includes("transação") || act.includes("exclusão") || act.includes("edição");
-            })
+          const financial = (Array.isArray(parsed) ? parsed : [])
+            .filter((l: any) => isFinancialAuditAction(l.action || ""))
             .map((l: any) => ({
               ...l,
+              status: l.status === "failed" ? "failed" : "success",
               isCritical: l.isCritical ?? (l.action?.includes("Exclusão") || l.action?.includes("Crítica"))
             }));
           setFinancialAuditLogs(financial);
@@ -112,23 +116,24 @@ export function useAuditFinanceiro() {
     };
   }, []);
 
-  // Gravação centralizada de log de auditoria
+  // Gravação centralizada de log de auditoria (somente após operação persistida no banco)
   const recordAuditEntry = useCallback(
     async (
       action: string,
       details: string,
       isCritical: boolean = false,
-      metadata?: FinancialAuditLog["metadata"]
+      metadata?: FinancialAuditLog["metadata"],
+      status: "success" | "failed" = "success"
     ) => {
       const userName = user?.name || user?.email || "Administrador / Tesouraria";
       const now = new Date();
       const localEntry: FinancialAuditLog = {
-        id: `audit-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+        id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         date: now.toISOString(),
         action,
         details,
         user: userName,
-        status: "success",
+        status,
         isCritical,
         metadata
       };
@@ -145,21 +150,21 @@ export function useAuditFinanceiro() {
         console.error("Failed to write audit log to localStorage", e);
       }
 
-      // 2. Salvar no Firestore
+      // 2. Salvar no Firestore (não bloqueia operação principal caso falhe)
       try {
         if (db) {
           await addDoc(collection(db, "audit_logs"), {
             action,
             details,
             user: userName,
-            status: "success",
+            status,
             isCritical,
             metadata: metadata || null,
             createdAt: serverTimestamp()
           });
         }
       } catch (e) {
-        console.error("Failed to write audit log to Firestore", e);
+        console.warn("Audit log persisted locally; Firestore audit write skipped:", e);
       }
     },
     [user]
@@ -172,14 +177,14 @@ export function useAuditFinanceiro() {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2
       });
-      const tipo = transaction.type === "entrada" ? "Entrada" : "Saída";
+      const tipo = isIncomeTx(transaction) ? "Entrada" : "Saída";
       const docInfo = transaction.documentNumber && transaction.documentNumber !== "-" ? ` | Doc/Cheque: ${transaction.documentNumber}` : "";
-      const detalhes = `Exclusão Crítica de ${tipo} no valor de R$ ${valorFormatado} (Desc: "${transaction.description}", Cat: "${transaction.category}"${docInfo}). Registro permanente para segurança e controle.`;
+      const detalhes = `Exclusão Crítica de ${tipo} no valor de R$ ${valorFormatado} (Desc: "${transaction.description || "-"}", Cat: "${transaction.category || "-"}"${docInfo}). Registro permanente para segurança e controle.`;
 
       await recordAuditEntry("Exclusão Financeira Crítica", detalhes, true, {
         transactionId: transaction.id,
-        type: transaction.type,
-        amount: transaction.amount,
+        type: normalizeTxType(transaction.type),
+        amount: Number(transaction.amount || 0),
         category: transaction.category,
         documentNumber: transaction.documentNumber,
         deletedTransaction: transaction
@@ -188,15 +193,14 @@ export function useAuditFinanceiro() {
     [recordAuditEntry]
   );
 
-  // 2. Registrar Edição Financeira (com detecção de alterações críticas)
+  // 2. Registrar Edição Financeira (com detecção de alterações críticas e todos os campos)
   const logCriticalUpdate = useCallback(
     async (oldTx: any, newTx: any) => {
       const changes: string[] = [];
       let isCritical = false;
 
-      // Comparar valor
-      const oldAmount = Number(oldTx.amount || 0);
-      const newAmount = Number(newTx.amount || 0);
+      const oldAmount = roundCurrency(Number(oldTx.amount || 0));
+      const newAmount = roundCurrency(Number(newTx.amount || 0));
       if (oldAmount !== newAmount) {
         const diff = Math.abs(newAmount - oldAmount);
         changes.push(
@@ -207,31 +211,60 @@ export function useAuditFinanceiro() {
         }
       }
 
-      // Comparar tipo (entrada/saída)
-      if (oldTx.type && newTx.type && oldTx.type !== newTx.type) {
-        changes.push(`Tipo: ${oldTx.type} → ${newTx.type}`);
+      const oldType = normalizeTxType(oldTx.type);
+      const newType = normalizeTxType(newTx.type);
+      if (oldType !== newType) {
+        changes.push(`Tipo: ${oldType} → ${newType}`);
         isCritical = true;
       }
 
-      // Comparar categoria
-      if (oldTx.category && newTx.category && oldTx.category !== newTx.category) {
-        changes.push(`Categoria: "${oldTx.category}" → "${newTx.category}"`);
+      const oldDate = normalizeIsoDate(oldTx.date);
+      const newDate = normalizeIsoDate(newTx.date);
+      if (oldDate !== newDate) {
+        changes.push(`Data: ${oldDate || "-"} → ${newDate || "-"}`);
       }
 
-      // Comparar descrição
-      if (oldTx.description && newTx.description && oldTx.description !== newTx.description) {
-        changes.push(`Descrição: "${oldTx.description}" → "${newTx.description}"`);
+      const oldDue = normalizeIsoDate(oldTx.dueDate || oldTx.date);
+      const newDue = normalizeIsoDate(newTx.dueDate || newTx.date);
+      if (oldDue !== newDue) {
+        changes.push(`Vencimento: ${oldDue || "-"} → ${newDue || "-"}`);
       }
 
-      // Comparar status (Pago/Pendente)
-      if (oldTx.status && newTx.status && oldTx.status !== newTx.status) {
-        changes.push(`Status: ${oldTx.status} → ${newTx.status}`);
+      if ((oldTx.category || "") !== (newTx.category || "")) {
+        changes.push(`Categoria: "${oldTx.category || "-"}" → "${newTx.category || "-"}"`);
+      }
+
+      if ((oldTx.description || "") !== (newTx.description || "")) {
+        changes.push(`Descrição: "${oldTx.description || "-"}" → "${newTx.description || "-"}"`);
+      }
+
+      if ((oldTx.status || "Pago") !== (newTx.status || "Pago")) {
+        changes.push(`Status: ${oldTx.status || "Pago"} → ${newTx.status || "Pago"}`);
         isCritical = true;
       }
 
-      // Comparar documento
-      if (oldTx.documentNumber !== newTx.documentNumber) {
+      if ((oldTx.documentNumber || "-") !== (newTx.documentNumber || "-")) {
         changes.push(`Nº Doc/Cheque: ${oldTx.documentNumber || "-"} → ${newTx.documentNumber || "-"}`);
+      }
+
+      if ((oldTx.paymentMethod || "") !== (newTx.paymentMethod || "")) {
+        changes.push(`Pagamento: ${oldTx.paymentMethod || "-"} → ${newTx.paymentMethod || "-"}`);
+      }
+
+      if ((oldTx.supplier || "") !== (newTx.supplier || "")) {
+        changes.push(`Fornecedor: ${oldTx.supplier || "-"} → ${newTx.supplier || "-"}`);
+      }
+
+      if ((oldTx.costCenter || "") !== (newTx.costCenter || "")) {
+        changes.push(`Centro de Custo: ${oldTx.costCenter || "-"} → ${newTx.costCenter || "-"}`);
+      }
+
+      if ((oldTx.branchId || "") !== (newTx.branchId || "")) {
+        changes.push(`Congregação: ${oldTx.branchId || "-"} → ${newTx.branchId || "-"}`);
+      }
+
+      if ((oldTx.historico || "") !== (newTx.historico || "")) {
+        changes.push(`Histórico atualizado`);
       }
 
       const detalhes =
@@ -257,15 +290,15 @@ export function useAuditFinanceiro() {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2
       });
-      const tipo = transaction.type === "entrada" ? "Entrada" : "Saída";
+      const tipo = isIncomeTx(transaction) ? "Entrada" : "Saída";
       const docInfo = transaction.documentNumber && transaction.documentNumber !== "-" ? ` | Doc/Cheque: ${transaction.documentNumber}` : "";
       const isHighValue = Number(transaction.amount || 0) >= 2000;
       const detalhes = `Lançamento de ${tipo} de R$ ${valorFormatado} - "${transaction.description}" (Cat: "${transaction.category}"${docInfo}).`;
 
       await recordAuditEntry("Criação Financeira", detalhes, isHighValue, {
         transactionId: transaction.id,
-        type: transaction.type,
-        amount: transaction.amount,
+        type: normalizeTxType(transaction.type),
+        amount: Number(transaction.amount || 0),
         category: transaction.category,
         documentNumber: transaction.documentNumber
       });

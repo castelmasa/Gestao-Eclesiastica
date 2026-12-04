@@ -33,6 +33,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { matchesBranch } from "@/lib/branchUtils";
 import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
 import { isDemoSession } from "@/lib/demoSandbox";
+import { isExpenseTx, isIncomeTx, normalizeIsoDate, roundCurrency } from "@/lib/financialUtils";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 
@@ -229,27 +230,12 @@ export function BalanceteMensalModal({
     let totalSaidas = 0;
 
     branchFilteredTransactions.forEach(t => {
-      if (!t.date) return;
-      let tIso = "";
-      if (typeof t.date === "string") {
-        const trimmed = t.date.trim();
-        if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
-          tIso = trimmed.slice(0, 10);
-        } else if (/^\d{2}\/\d{2}\/\d{4}/.test(trimmed)) {
-          const [dd, mm, yyyy] = trimmed.slice(0, 10).split("/");
-          tIso = `${yyyy}-${mm}-${dd}`;
-        } else {
-          const parsed = new Date(trimmed);
-          if (!isNaN(parsed.getTime())) tIso = parsed.toISOString().slice(0, 10);
-        }
-      } else if ((t.date as any)?.toDate) {
-        tIso = (t.date as any).toDate().toISOString().slice(0, 10);
-      }
+      const tIso = normalizeIsoDate(t.date);
       if (!tIso) return;
 
       const amt = Number(t.amount) || 0;
-      const isIncome = t.type === "entrada" || t.type === "income";
-      const isExpense = t.type === "saida" || t.type === "expense";
+      const isIncome = isIncomeTx(t);
+      const isExpense = isExpenseTx(t);
 
       if (tIso < startStr) {
         if (isIncome) saldoAnterior += amt;
@@ -270,8 +256,11 @@ export function BalanceteMensalModal({
       }
     });
 
-    const saldoAtual = saldoAnterior + totalEntradas - totalSaidas;
-    const superavit = totalEntradas - totalSaidas;
+    saldoAnterior = roundCurrency(saldoAnterior);
+    totalEntradas = roundCurrency(totalEntradas);
+    totalSaidas = roundCurrency(totalSaidas);
+    const saldoAtual = roundCurrency(saldoAnterior + totalEntradas - totalSaidas);
+    const superavit = roundCurrency(totalEntradas - totalSaidas);
 
     const sortCategories = (a: { category: string; total: number; count: number }, b: { category: string; total: number; count: number }) => {
       if (sortOrder === "valor-asc") return a.total - b.total;

@@ -28,6 +28,7 @@ import {
 import { toast } from "sonner";
 import { exportD3FinancialReportToPdf, exportD3FinancialReportToExcel } from "@/lib/financialExportD3";
 import { getResolvedReportChurchConfig } from "@/lib/churchConfigHelper";
+import { isExpenseTx, isIncomeTx, parseLocalDate } from "@/lib/financialUtils";
 
 export interface D3Transaction {
   id?: string;
@@ -78,12 +79,8 @@ export function FinancialD3Panel({
   const availableYears = useMemo(() => {
     const years = new Set<string>();
     transactions.forEach(t => {
-      let d: Date | null = null;
-      if (t.date?.toDate) d = t.date.toDate();
-      else if (typeof t.date === "string") d = new Date(t.date);
-      else if (t.date instanceof Date) d = t.date;
-
-      if (d && !isNaN(d.getTime())) {
+      const d = parseLocalDate(t.date);
+      if (d) {
         years.add(String(d.getFullYear()));
       }
     });
@@ -121,12 +118,8 @@ export function FinancialD3Panel({
       if (categoryFilter !== "all" && t.category !== categoryFilter) return false;
 
       // Date check
-      let d: Date | null = null;
-      if (t.date?.toDate) d = t.date.toDate();
-      else if (typeof t.date === "string") d = new Date(t.date);
-      else if (t.date instanceof Date) d = t.date;
-
-      if (!d || isNaN(d.getTime())) return false;
+      const d = parseLocalDate(t.date);
+      if (!d) return false;
 
       // Year filter
       if (selectedYear !== "all" && String(d.getFullYear()) !== selectedYear) {
@@ -152,18 +145,15 @@ export function FinancialD3Panel({
     }));
 
     filteredTransactions.forEach(t => {
-      let d: Date | null = null;
-      if (t.date?.toDate) d = t.date.toDate();
-      else if (typeof t.date === "string") d = new Date(t.date);
-      else if (t.date instanceof Date) d = t.date;
+      const d = parseLocalDate(t.date);
 
-      if (d && !isNaN(d.getTime())) {
+      if (d) {
         const m = d.getMonth();
         const amt = Number(t.amount) || 0;
-        if (t.type === "entrada") {
+        if (isIncomeTx(t)) {
           months[m].receitas += amt;
           months[m].countReceitas += 1;
-        } else if (t.type === "saida") {
+        } else if (isExpenseTx(t)) {
           months[m].despesas += amt;
           months[m].countDespesas += 1;
         }
@@ -185,8 +175,8 @@ export function FinancialD3Panel({
       const cat = t.category || "Sem Categoria";
       if (!map[cat]) map[cat] = { receitas: 0, despesas: 0 };
       const amt = Number(t.amount) || 0;
-      if (t.type === "entrada") map[cat].receitas += amt;
-      else if (t.type === "saida") map[cat].despesas += amt;
+      if (isIncomeTx(t)) map[cat].receitas += amt;
+      else if (isExpenseTx(t)) map[cat].despesas += amt;
     });
 
     return Object.entries(map).map(([category, values]) => ({
@@ -286,11 +276,21 @@ export function FinancialD3Panel({
       .nice()
       .rangeRound([innerHeight, 0]);
 
+    const ySaldo = d3.scaleLinear()
+      .domain([
+        Math.min(0, d3.min(monthlyData, d => d.saldo) || 0) * 1.2,
+        Math.max(1000, d3.max(monthlyData, d => d.saldo) || 1000) * 1.2
+      ])
+      .nice()
+      .range([innerHeight, 0]);
+
+    const activeYScale = chartViewMode === "balance" ? ySaldo : y;
+
     // Grid lines
     g.append("g")
       .attr("class", "grid")
       .call(
-        d3.axisLeft(y)
+        d3.axisLeft(activeYScale)
           .ticks(5)
           .tickSize(-innerWidth)
           .tickFormat(() => "")
@@ -393,16 +393,7 @@ export function FinancialD3Panel({
       });
 
     } else if (chartViewMode === "balance") {
-      // Line & Area for Saldo Líquido
-      const ySaldo = d3.scaleLinear()
-        .domain([
-          Math.min(0, d3.min(monthlyData, d => d.saldo) || 0) * 1.2,
-          Math.max(1000, d3.max(monthlyData, d => d.saldo) || 1000) * 1.2
-        ])
-        .nice()
-        .range([innerHeight, 0]);
-
-      // Zero axis line
+      // Zero axis line (uses ySaldo declared above)
       g.append("line")
         .attr("x1", 0)
         .attr("x2", innerWidth)
@@ -479,7 +470,7 @@ export function FinancialD3Panel({
     // Y Axis
     g.append("g")
       .call(
-        d3.axisLeft(chartViewMode === "balance" ? y : y)
+        d3.axisLeft(activeYScale)
           .ticks(5)
           .tickFormat(d => `R$ ${(Number(d) / 1000).toFixed(0)}k`)
       )
@@ -584,10 +575,8 @@ export function FinancialD3Panel({
 
   const sortedExportTransactions = useMemo(() => {
     const resolveDateMs = (rawDate: any) => {
-      if (!rawDate) return 0;
-      if (rawDate?.toDate) return rawDate.toDate().getTime();
-      const parsed = new Date(rawDate);
-      return isNaN(parsed.getTime()) ? 0 : parsed.getTime();
+      const parsed = parseLocalDate(rawDate);
+      return parsed ? parsed.getTime() : 0;
     };
     return [...filteredTransactions].sort((a, b) => {
       if (exportSortOrder === "data-asc") return resolveDateMs(a.date) - resolveDateMs(b.date);

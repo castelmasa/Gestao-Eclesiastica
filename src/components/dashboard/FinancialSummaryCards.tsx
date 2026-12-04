@@ -3,6 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useBranch } from "@/contexts/BranchContext";
 import { matchesBranch } from "@/lib/branchUtils";
+import { isExpenseTx, isIncomeTx, isTitheCategory, normalizeIsoDate, roundCurrency } from "@/lib/financialUtils";
 
 interface Transaction {
   id: string;
@@ -40,25 +41,31 @@ export function FinancialSummaryCards({
     const targetDate = new Date(targetYear, targetMonth, 1);
 
     const branchFiltered = transactions.filter((t) => matchesBranch(t, activeBranch, branches));
-    const thisMonthTxs = branchFiltered.filter((t) => t.date && t.date.startsWith(currentYearMonth));
+    const thisMonthTxs = branchFiltered.filter((t) => normalizeIsoDate(t.date).startsWith(currentYearMonth));
 
-    const entradas = thisMonthTxs.filter((t) => t.type === "entrada" || t.type === "income");
-    const totalEntradas = entradas.reduce((acc, t) => acc + (t.amount || 0), 0);
+    const entradas = thisMonthTxs.filter((t) => isIncomeTx(t));
+    const totalEntradas = roundCurrency(entradas.reduce((acc, t) => acc + (Number(t.amount) || 0), 0));
 
-    const dizimos = entradas
-      .filter((t) => (t.category || "").toLowerCase().includes("dízimo"))
-      .reduce((acc, t) => acc + (t.amount || 0), 0);
-    const ofertas = Math.max(0, totalEntradas - dizimos);
+    const dizimos = roundCurrency(
+      entradas
+        .filter((t) => isTitheCategory(t.category))
+        .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+    );
+    const ofertas = roundCurrency(Math.max(0, totalEntradas - dizimos));
 
-    const saidas = thisMonthTxs.filter((t) => t.type === "saida" || t.type === "expense");
-    const totalSaidas = saidas.reduce((acc, t) => acc + (t.amount || 0), 0);
+    const saidas = thisMonthTxs.filter((t) => isExpenseTx(t));
+    const totalSaidas = roundCurrency(saidas.reduce((acc, t) => acc + (Number(t.amount) || 0), 0));
 
-    const saidasPagas = saidas
-      .filter((t) => t.status === "Pago" || !t.status)
-      .reduce((acc, t) => acc + (t.amount || 0), 0);
-    const saidasPendentes = saidas
-      .filter((t) => t.status === "Pendente")
-      .reduce((acc, t) => acc + (t.amount || 0), 0);
+    const saidasPagas = roundCurrency(
+      saidas
+        .filter((t) => t.status === "Pago" || !t.status)
+        .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+    );
+    const saidasPendentes = roundCurrency(
+      saidas
+        .filter((t) => t.status === "Pendente")
+        .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+    );
 
     const totalMovimentado = totalEntradas + totalSaidas;
     const percentEntradas = totalMovimentado > 0 ? Math.round((totalEntradas / totalMovimentado) * 100) : 50;
