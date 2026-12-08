@@ -1935,6 +1935,14 @@ export function Financeiro() {
                 <FolderArchive className="h-4 w-4 text-amber-600 shrink-0" />
                 <span>Capas &amp; Etiquetas de Pasta</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setIsCarneModalOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <QrCode className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>Carnê / Envelope Pix</span>
+              </button>
             </PopoverContent>
           </Popover>
 
@@ -1965,14 +1973,6 @@ export function Financeiro() {
               >
                 <FileSpreadsheet className="h-4 w-4 text-emerald-600 shrink-0" />
                 <span>Conciliação Bancária (OFX)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsCarneModalOpen(true)}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
-              >
-                <QrCode className="h-4 w-4 text-emerald-600 shrink-0" />
-                <span>Carnê / Envelope Pix</span>
               </button>
               <button
                 type="button"
@@ -2095,6 +2095,14 @@ export function Financeiro() {
                 >
                   <FolderArchive className="mr-2 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" /> 
                   <span>Capas & Etiquetas para Pastas Físicas</span>
+                </Button>
+                <Button 
+                  variant="outline" 
+                  className="w-full justify-start text-left h-auto py-2.5 px-3 whitespace-normal text-xs sm:text-sm font-semibold text-emerald-800 hover:bg-emerald-50 border-emerald-200 dark:text-emerald-300 dark:border-emerald-800" 
+                  onClick={() => { setIsReportModalOpen(false); setIsCarneModalOpen(true); }}
+                >
+                  <QrCode className="mr-2 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" /> 
+                  <span>Carnê / Envelope Pix</span>
                 </Button>
                 <Button 
                   variant="outline" 

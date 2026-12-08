@@ -42,6 +42,7 @@ import {
   generateTransactionsCSV,
   triggerBrowserDownload,
   uploadBackupToFirebaseStorage,
+  downloadBackupRecordContent,
   getBackupHistory,
   deleteBackupRecord,
   calculateNextRunDate
@@ -147,14 +148,17 @@ export function CloudBackupAndExportModal({
         }
 
         if (exportDestination === "firebase_storage") {
-          toast.loading("Enviando arquivo JSON para o Firebase Storage...", { id: "export-json" });
+          toast.loading("Salvando backup JSON na nuvem...", { id: "export-json" });
           const record = await uploadBackupToFirebaseStorage(jsonContent, filename, "json", {
             membersCount: data.membersCount || 0,
             transactionsCount: data.transactionsCount || 0,
             type: "manual",
             userName: currentUser?.name || "Administrador",
           });
-          toast.success("Backup JSON enviado com sucesso para o Firebase Storage!", { id: "export-json" });
+          toast.success(
+            `Backup JSON salvo com sucesso (${record.destination})!`,
+            { id: "export-json" }
+          );
           loadHistory();
         }
       }
@@ -170,14 +174,17 @@ export function CloudBackupAndExportModal({
           }
 
           if (exportDestination === "firebase_storage") {
-            toast.loading("Enviando CSV de Membros para o Firebase Storage...", { id: "export-csv-m" });
-            await uploadBackupToFirebaseStorage(membersCSV, membersFilename, "csv", {
+            toast.loading("Salvando CSV de Membros na nuvem...", { id: "export-csv-m" });
+            const record = await uploadBackupToFirebaseStorage(membersCSV, membersFilename, "csv", {
               membersCount: data.membersCount || 0,
               transactionsCount: 0,
               type: "manual",
               userName: currentUser?.name || "Administrador",
             });
-            toast.success("CSV de Membros salvo no Firebase Storage!", { id: "export-csv-m" });
+            toast.success(
+              `CSV de Membros salvo (${record.destination})!`,
+              { id: "export-csv-m" }
+            );
             loadHistory();
           }
         }
@@ -191,14 +198,17 @@ export function CloudBackupAndExportModal({
           }
 
           if (exportDestination === "firebase_storage") {
-            toast.loading("Enviando CSV Financeiro para o Firebase Storage...", { id: "export-csv-t" });
-            await uploadBackupToFirebaseStorage(transCSV, transFilename, "csv", {
+            toast.loading("Salvando CSV Financeiro na nuvem...", { id: "export-csv-t" });
+            const record = await uploadBackupToFirebaseStorage(transCSV, transFilename, "csv", {
               membersCount: 0,
               transactionsCount: data.transactionsCount || 0,
               type: "manual",
               userName: currentUser?.name || "Administrador",
             });
-            toast.success("CSV Financeiro salvo no Firebase Storage!", { id: "export-csv-t" });
+            toast.success(
+              `CSV Financeiro salvo (${record.destination})!`,
+              { id: "export-csv-t" }
+            );
             loadHistory();
           }
         }
@@ -218,6 +228,9 @@ export function CloudBackupAndExportModal({
       }
     } catch (err: any) {
       console.error("Export error:", err);
+      toast.dismiss("export-json");
+      toast.dismiss("export-csv-m");
+      toast.dismiss("export-csv-t");
       toast.error(`Falha ao exportar dados: ${err?.message || "Erro desconhecido"}`);
     } finally {
       setIsExporting(false);
@@ -242,7 +255,7 @@ export function CloudBackupAndExportModal({
   const handleTestScheduleRun = async () => {
     setIsTestingSchedule(true);
     try {
-      toast.loading("Executando backup imediato para o Firebase Storage...", { id: "test-backup" });
+      toast.loading("Executando backup imediato na nuvem...", { id: "test-backup" });
       const data = await gatherChurchData({
         includeMembers: config.includeMembers,
         includeFinance: config.includeFinance,
@@ -272,7 +285,7 @@ export function CloudBackupAndExportModal({
       await saveBackupConfig(updated);
 
       toast.success(
-        `Backup teste concluído! Salvo no Firebase Storage (${record.membersCount} membros, ${record.transactionsCount} transações).`,
+        `Backup concluído (${record.destination})! (${record.membersCount} membros, ${record.transactionsCount} transações).`,
         { id: "test-backup" }
       );
       loadHistory();
@@ -285,12 +298,22 @@ export function CloudBackupAndExportModal({
     }
   };
 
-  // Delete history item
-  const handleDeleteRecord = async (id?: string) => {
-    if (!id) return;
+  const handleDownloadBackup = async (record: SystemBackupRecord) => {
     try {
-      await deleteBackupRecord(id);
-      setHistory(prev => prev.filter(item => item.id !== id));
+      toast.loading("Preparando arquivo de backup...", { id: "dl-backup" });
+      await downloadBackupRecordContent(record);
+      toast.success("Backup baixado com sucesso!", { id: "dl-backup" });
+    } catch (err: any) {
+      toast.error(err?.message || "Não foi possível baixar o arquivo de backup.", { id: "dl-backup" });
+    }
+  };
+
+  // Delete history item
+  const handleDeleteRecord = async (record: SystemBackupRecord) => {
+    if (!record.id) return;
+    try {
+      await deleteBackupRecord(record.id, record.chunkIds);
+      setHistory(prev => prev.filter(item => item.id !== record.id));
       toast.success("Registro de backup excluído com sucesso.");
     } catch (err) {
       toast.error("Erro ao excluir registro de backup.");
@@ -407,8 +430,8 @@ export function CloudBackupAndExportModal({
                 >
                   <Cloud className="h-5 w-5 text-blue-600 shrink-0" />
                   <div>
-                    <div className="font-semibold text-foreground">Firebase Storage</div>
-                    <div className="text-[10px] text-muted-foreground">Nuvem segura da Igreja</div>
+                    <div className="font-semibold text-foreground">Nuvem do Sistema</div>
+                    <div className="text-[10px] text-muted-foreground">Storage / Banco Firestore</div>
                   </div>
                 </button>
 
@@ -718,17 +741,17 @@ export function CloudBackupAndExportModal({
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
-                    {record.storageUrl ? (
-                      <a
-                        href={record.storageUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        download={record.name}
-                        className="inline-flex items-center justify-center rounded-md border border-input bg-background hover:bg-accent hover:text-accent-foreground h-7 text-xs px-2 text-blue-600 font-medium transition-colors"
+                    {(record.storageUrl || record.hasInlineContent || record.id) ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs px-2 text-blue-600 font-medium"
+                        onClick={() => handleDownloadBackup(record)}
                       >
                         <HardDriveDownload className="h-3.5 w-3.5 mr-1" />
                         Baixar
-                      </a>
+                      </Button>
                     ) : (
                       <span className="text-[10px] text-muted-foreground px-2">Salvo</span>
                     )}
@@ -738,7 +761,7 @@ export function CloudBackupAndExportModal({
                         variant="ghost"
                         size="sm"
                         className="h-7 w-7 p-0 text-red-500 hover:text-red-700 hover:bg-red-50"
-                        onClick={() => handleDeleteRecord(record.id)}
+                        onClick={() => handleDeleteRecord(record)}
                         title="Excluir Registro"
                       >
                         <Trash2 className="h-3.5 w-3.5" />

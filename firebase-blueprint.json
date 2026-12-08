@@ -111,6 +111,8 @@
         "transactionsCount": { "type": "number" },
         "type": { "type": "string", "enum": ["manual", "automatic"] },
         "status": { "type": "string", "enum": ["success", "failed"] },
+        "hasInlineContent": { "type": "boolean" },
+        "isChunk": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "createdBy": { "type": "string" }
       },
