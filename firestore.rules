@@ -303,6 +303,13 @@ service cloud.firestore {
       allow create, update: if isValidId(id) && isAuthorizedUser() && incoming() is map;
     }
 
+    // Planilhas de conferência de fechamento de caixa (cédulas e moedas)
+    match /cash_closings/{closingId} {
+      allow get, delete: if isValidId(closingId) && isAuthorizedUser();
+      allow list: if isAuthorizedUser();
+      allow create, update: if isValidId(closingId) && isAuthorizedUser() && incoming() is map;
+    }
+
     // Histórico de certificados emitidos e modelos favoritos de certificados
     match /certificate_history/{id} {
       allow get, delete: if isValidId(id) && isAuthorizedUser();

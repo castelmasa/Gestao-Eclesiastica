@@ -370,19 +370,27 @@ export function drawFinancialReportSignatures(
 
   const signatories: Signatory[] = []
 
-  // 1. Pastor Titular / Presidente (sempre priorizando Parâmetros)
+  // 1. Pastor Titular / Presidente / Local (sempre priorizando Parâmetros)
   const pastorName =
     churchConfig?.pastorTitular?.trim() ||
+    churchConfig?.pastorLocal?.trim() ||
     churchConfig?.pastorName?.trim() ||
     churchConfig?.pastor?.trim() ||
+    churchConfig?.pastorPresidente?.trim() ||
     paramFallback?.pastorTitular?.trim() ||
+    paramFallback?.pastorLocal?.trim() ||
     paramFallback?.pastor?.trim() ||
+    paramFallback?.pastorPresidente?.trim() ||
     "Pastor Presidente / Titular"
   const pastorSig =
     churchConfig?.pastorSignatureUrl ||
     churchConfig?.pastorSignature ||
+    churchConfig?.pastorLocalSignatureUrl ||
+    churchConfig?.pastorPresidenteSignatureUrl ||
     paramFallback?.pastorSignatureUrl ||
     paramFallback?.pastorSignature ||
+    paramFallback?.pastorLocalSignatureUrl ||
+    paramFallback?.pastorPresidenteSignatureUrl ||
     ""
   signatories.push({
     name: pastorName,
@@ -404,6 +412,7 @@ export function drawFinancialReportSignatures(
     churchConfig?.tesoureiroSignature ||
     paramFallback?.tesoureiro1SignatureUrl ||
     paramFallback?.tesoureiroSignatureUrl ||
+    paramFallback?.tesoureiroSignature ||
     ""
   signatories.push({
     name: tesoureiroName,
@@ -411,14 +420,19 @@ export function drawFinancialReportSignatures(
     signatureUrl: tesoureiroSig
   })
 
-  // 3. 2º Tesoureiro(a) ou Secretária (se configurados nos parâmetros)
+  // 3. 2º Tesoureiro(a) ou Secretário(a) (se configurados nos parâmetros)
   const tesoureiro2Name =
     churchConfig?.tesoureiro2?.trim() ||
     paramFallback?.tesoureiro2?.trim() ||
     ""
   const secretario1Name =
     churchConfig?.secretario1?.trim() ||
+    churchConfig?.secretaria?.trim() ||
+    churchConfig?.secretaryName?.trim() ||
+    churchConfig?.secretario2?.trim() ||
     paramFallback?.secretario1?.trim() ||
+    paramFallback?.secretaria?.trim() ||
+    paramFallback?.secretario2?.trim() ||
     ""
 
   if (tesoureiro2Name) {
@@ -434,7 +448,10 @@ export function drawFinancialReportSignatures(
       signatureUrl:
         churchConfig?.secretario1SignatureUrl ||
         churchConfig?.secretarySignatureUrl ||
-        paramFallback?.secretario1SignatureUrl
+        churchConfig?.secretario2SignatureUrl ||
+        paramFallback?.secretario1SignatureUrl ||
+        paramFallback?.secretarySignatureUrl ||
+        paramFallback?.secretario2SignatureUrl
     })
   }
 

@@ -24,7 +24,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
-import { Plus, Search, Download, Eye, FilterX, Check, ChevronsUpDown, FileText, X, Settings, Trash2, Printer, Activity, Info, RefreshCw, Paperclip, ExternalLink, Leaf, CloudUpload, Building2, Calendar, AlertTriangle, BarChart2, FileSpreadsheet, Sparkles, Camera, Loader2, Lock, Unlock, ShieldCheck, ShieldAlert, FolderArchive, Tag, Calculator, QrCode, ChevronDown, ArrowUpCircle, ArrowDownCircle, Wallet, History, Wrench } from "lucide-react"
+import { Plus, Search, Download, Eye, FilterX, Check, ChevronsUpDown, FileText, X, Settings, Trash2, Printer, Activity, Info, RefreshCw, Paperclip, ExternalLink, Leaf, CloudUpload, Building2, Calendar, AlertTriangle, BarChart2, FileSpreadsheet, Sparkles, Camera, Loader2, Lock, Unlock, ShieldCheck, ShieldAlert, FolderArchive, Tag, Calculator, QrCode, ChevronDown, ArrowUpCircle, ArrowDownCircle, Wallet, History, Wrench, Banknote } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { toast } from "sonner"
 import { validateForm } from "@/lib/validation"
@@ -56,6 +56,7 @@ import { BalanceteMensalModal } from "@/components/financeiro/BalanceteMensalMod
 import { ClosedMonthManagerModal } from "@/components/financeiro/ClosedMonthManagerModal"
 import { FolderCoverAndLabelsModal } from "@/components/financeiro/FolderCoverAndLabelsModal"
 import { BankReconciliationModal } from "@/components/financeiro/BankReconciliationModal"
+import { CashClosingSheetModal } from "@/components/financeiro/CashClosingSheetModal"
 import { subscribeToClosedMonths, isMonthLockedHelper, getClosedMonthRecord, ClosedFinancialMonth, formatYearMonthDisplay } from "@/lib/closedMonthsHelper"
 import { useAuth } from "@/contexts/AuthContext"
 import { useAiCredits } from "@/contexts/AiCreditsContext"
@@ -168,6 +169,7 @@ export function Financeiro() {
   const [isLockManagerOpen, setIsLockManagerOpen] = useState(false);
   const [isFolderCoverModalOpen, setIsFolderCoverModalOpen] = useState(false);
   const [isReconciliationModalOpen, setIsReconciliationModalOpen] = useState(false);
+  const [isCashClosingModalOpen, setIsCashClosingModalOpen] = useState(false);
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
   const [isCarneModalOpen, setIsCarneModalOpen] = useState(false);
 
@@ -1392,13 +1394,27 @@ export function Financeiro() {
   const filterCategoryOptions = useMemo(() => {
     const names = new Set<string>();
     availableCategories.forEach(c => {
-      if (c?.name) names.add(c.name);
+      if (!c?.name) return;
+      if (typeFilter === "all") {
+        names.add(c.name);
+      } else if (c.type && normalizeTxType(c.type) === typeFilter) {
+        names.add(c.name);
+      }
     });
     branchTransactions.forEach(t => {
-      if (t?.category) names.add(t.category);
+      if (!t?.category) return;
+      if (typeFilter === "all" || normalizeTxType(t.type) === typeFilter) {
+        names.add(t.category);
+      }
     });
     return Array.from(names).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-  }, [availableCategories, branchTransactions]);
+  }, [availableCategories, branchTransactions, typeFilter]);
+
+  useEffect(() => {
+    if (categoryFilter !== "all" && !filterCategoryOptions.includes(categoryFilter)) {
+      setCategoryFilter("all");
+    }
+  }, [filterCategoryOptions, categoryFilter]);
 
   const availableItems = useMemo(() => {
     const dbNames = new Set(items.map((i: any) => (i?.name || "").toLowerCase()));
@@ -1865,6 +1881,16 @@ export function Financeiro() {
             )}
           </Button>
 
+          <Button
+            variant="outline"
+            onClick={() => setIsCashClosingModalOpen(true)}
+            className="h-9 sm:h-10 px-3.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap shrink-0"
+            title="Planilha de contagem de cédulas e moedas para conferência de fechamento de caixa"
+          >
+            <Banknote className="mr-1.5 h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            <span>Conferência de Caixa</span>
+          </Button>
+
           <Popover>
             <PopoverTrigger asChild>
               <Button
@@ -1924,6 +1950,14 @@ export function Financeiro() {
               </Button>
             </PopoverTrigger>
             <PopoverContent align="end" className="w-64 p-1.5 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setIsCashClosingModalOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-foreground hover:bg-muted transition-colors text-left"
+              >
+                <Banknote className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>Planilha de Caixa (Notas/Moedas)</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setIsReconciliationModalOpen(true)}
@@ -2551,7 +2585,7 @@ export function Financeiro() {
                         </SelectTrigger>
                         <SelectContent>
                           {(() => {
-                            const filtered = availableCategories.filter(c => c.type?.toLowerCase() === transactionType || !c.type);
+                            const filtered = availableCategories.filter(c => !c.type || normalizeTxType(c.type) === transactionType);
                             const hasSelected = selectedCategory && filtered.some(c => c.name === selectedCategory);
                             return (
                               <>
@@ -3670,6 +3704,21 @@ export function Financeiro() {
             toast.error("Não foi possível gravar no banco de dados. Nenhuma alteração foi salva.");
           }
         }}
+      />
+
+      {/* Planilha de Conferência de Fechamento de Caixa (Cédulas e Moedas) */}
+      <CashClosingSheetModal
+        isOpen={isCashClosingModalOpen}
+        onClose={() => setIsCashClosingModalOpen(false)}
+        branchId={activeBranch}
+        branchName={activeBranchName}
+        yearMonth={activeSummaryMonth}
+        systemCashBalance={saldoAtual}
+        totalEntradas={totalEntradas}
+        totalSaidas={totalSaidas}
+        saldoAnterior={saldoAnterior}
+        userName={user?.name}
+        userEmail={user?.email}
       />
 
 

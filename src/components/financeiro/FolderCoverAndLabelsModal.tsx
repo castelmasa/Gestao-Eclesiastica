@@ -38,8 +38,8 @@ import {
   downloadElementAsImage,
   openElementInNewTabForPrint,
 } from "@/lib/printUtils";
-import { getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
-import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
+import { getRegisteredChurchLogo, isFallbackDefaultLogo } from "@/lib/churchLogoHelper";
+import { getChurchLeadershipConfig, getResolvedReportChurchConfig } from "@/lib/churchConfigHelper";
 import { formatYearMonthDisplay, ClosedFinancialMonth } from "@/lib/closedMonthsHelper";
 import { useBranch } from "@/contexts/BranchContext";
 
@@ -98,14 +98,25 @@ export function FolderCoverAndLabelsModal({
 
   const { branches } = useBranch();
 
-  // Configurações da Igreja / Liderança
+  // Configurações da Igreja / Liderança e Logo vindos do módulo Parâmetros
   const churchLeadership = useMemo(() => {
     return getChurchLeadershipConfig(branchId, branches);
   }, [branchId, branches, isOpen, configVersion]);
 
+  const resolvedReportConfig = useMemo(() => {
+    return getResolvedReportChurchConfig(branchId, branches);
+  }, [branchId, branches, isOpen, configVersion]);
+
   const registeredLogo = useMemo(() => {
+    const candidate =
+      resolvedReportConfig?.logoDataUrl ||
+      churchLeadership.church.logoUrl ||
+      getRegisteredChurchLogo(branchId);
+    if (candidate && !isFallbackDefaultLogo(candidate)) {
+      return candidate;
+    }
     return getRegisteredChurchLogo(branchId);
-  }, [branchId, isOpen, configVersion]);
+  }, [resolvedReportConfig, churchLeadership.church.logoUrl, branchId, isOpen, configVersion]);
 
   // Lista de meses disponíveis a partir das transações
   const availableMonths = useMemo(() => {
@@ -241,15 +252,33 @@ export function FolderCoverAndLabelsModal({
     }
   }, [selectedMonth]);
 
-  // Campos customizáveis para Etiquetas
+  // Campos customizáveis para Etiquetas, Capa, Saldo, Bordas e Logo
   const [labelPreset, setLabelPreset] = useState<LabelPreset>("lombada-larga");
   const [customWidthMm, setCustomWidthMm] = useState<number>(50);
   const [customHeightMm, setCustomHeightMm] = useState<number>(190);
   const [labelOrientation, setLabelOrientation] = useState<"vertical" | "horizontal">("vertical");
   const [fontSizeLevel, setFontSizeLevel] = useState<"sm" | "md" | "lg" | "xl">("md");
-  const [showCutBorders, setShowCutBorders] = useState<boolean>(true);
+  const [labelFontScale, setLabelFontScale] = useState<number>(110);
+  const [closingTitleFontSizePx, setClosingTitleFontSizePx] = useState<number>(11);
+  const [showBalance, setShowBalance] = useState<boolean>(true);
+  const [showLogoOnCover, setShowLogoOnCover] = useState<boolean>(true);
+  const [coverLogoSizePx, setCoverLogoSizePx] = useState<number>(64);
   const [showLogoOnLabel, setShowLogoOnLabel] = useState<boolean>(true);
+  const [labelLogoSizePx, setLabelLogoSizePx] = useState<number>(48);
+  const [showSignaturesOnLabel, setShowSignaturesOnLabel] = useState<boolean>(true);
+  const [showDigitalSignatureOnLabel, setShowDigitalSignatureOnLabel] = useState<boolean>(true);
+  const [showLabelFooter, setShowLabelFooter] = useState<boolean>(true);
+  const [showArchiveLocationOnLabel, setShowArchiveLocationOnLabel] = useState<boolean>(true);
   const [labelCopies, setLabelCopies] = useState<number>(2);
+
+  // Bordas (suporta borda fina 1px, largura customizada e estilos)
+  const [coverBorderStyle, setCoverBorderStyle] = useState<"solid" | "dashed" | "double" | "none">("solid");
+  const [coverBorderWidth, setCoverBorderWidth] = useState<number>(1);
+  const [coverBorderColor, setCoverBorderColor] = useState<string>("#0f172a");
+
+  const [labelBorderStyle, setLabelBorderStyle] = useState<"dashed" | "solid" | "double" | "none">("dashed");
+  const [labelBorderWidth, setLabelBorderWidth] = useState<number>(1);
+  const [labelBorderColor, setLabelBorderColor] = useState<string>("#64748b");
 
   // Aplica presets de tamanho de etiqueta
   const applyPreset = (preset: LabelPreset) => {
@@ -260,36 +289,48 @@ export function FolderCoverAndLabelsModal({
         setCustomHeightMm(190);
         setLabelOrientation("vertical");
         setFontSizeLevel("lg");
+        setLabelFontScale(120);
+        setClosingTitleFontSizePx(11);
         break;
       case "lombada-media":
         setCustomWidthMm(35);
         setCustomHeightMm(190);
         setLabelOrientation("vertical");
         setFontSizeLevel("md");
+        setLabelFontScale(100);
+        setClosingTitleFontSizePx(10);
         break;
       case "lombada-fina":
         setCustomWidthMm(25);
         setCustomHeightMm(145);
         setLabelOrientation("vertical");
         setFontSizeLevel("sm");
+        setLabelFontScale(85);
+        setClosingTitleFontSizePx(9);
         break;
       case "frontal-grande":
         setCustomWidthMm(120);
         setCustomHeightMm(80);
         setLabelOrientation("horizontal");
         setFontSizeLevel("lg");
+        setLabelFontScale(120);
+        setClosingTitleFontSizePx(12);
         break;
       case "frontal-media":
         setCustomWidthMm(100);
         setCustomHeightMm(60);
         setLabelOrientation("horizontal");
         setFontSizeLevel("md");
+        setLabelFontScale(100);
+        setClosingTitleFontSizePx(10);
         break;
       case "compacta":
         setCustomWidthMm(70);
         setCustomHeightMm(40);
         setLabelOrientation("horizontal");
         setFontSizeLevel("sm");
+        setLabelFontScale(85);
+        setClosingTitleFontSizePx(9);
         break;
       case "custom":
         break;
@@ -579,6 +620,143 @@ export function FolderCoverAndLabelsModal({
                     </div>
                   </div>
 
+                  {/* Configurações Visuais: Saldo, Logo (Parâmetros) e Borda */}
+                  <div className="space-y-3 pt-2 border-t border-border bg-muted/30 p-2.5 rounded-lg border">
+                    <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">
+                      Exibição, Saldo & Logo (Parâmetros)
+                    </Label>
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-medium">
+                      <Checkbox
+                        checked={showBalance}
+                        onCheckedChange={(c) => setShowBalance(Boolean(c))}
+                      />
+                      <span>Exibir Demonstrativo e Saldo do Mês</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-medium">
+                      <Checkbox
+                        checked={showLogoOnCover}
+                        onCheckedChange={(c) => setShowLogoOnCover(Boolean(c))}
+                      />
+                      <span>Exibir Logo dos Parâmetros</span>
+                    </label>
+                    {showLogoOnCover && (
+                      <div className="pl-6 space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                          <span>Tamanho da Logo</span>
+                          <span className="font-mono font-semibold text-foreground">{coverLogoSizePx}px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={36}
+                          max={160}
+                          step={2}
+                          value={coverLogoSizePx}
+                          onChange={(e) => setCoverLogoSizePx(Number(e.target.value))}
+                          className="w-full accent-primary h-1.5 cursor-pointer"
+                        />
+                      </div>
+                    )}
+
+                    <div className="pt-2 border-t border-border/70 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                          Borda da Capa A4
+                        </Label>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant={coverBorderStyle === "solid" && coverBorderWidth === 1 ? "default" : "outline"}
+                            size="sm"
+                            onClick={() => {
+                              setCoverBorderStyle("solid");
+                              setCoverBorderWidth(1);
+                            }}
+                            className="h-6 px-2 text-[10px]"
+                          >
+                            Borda Fina
+                          </Button>
+                          <Button
+                            type="button"
+                            variant={coverBorderStyle === "none" ? "default" : "outline"}
+                            size="sm"
+                            onClick={() => setCoverBorderStyle("none")}
+                            className="h-6 px-2 text-[10px]"
+                          >
+                            Sem
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Select
+                          value={coverBorderStyle}
+                          onValueChange={(val: "solid" | "dashed" | "double" | "none") => setCoverBorderStyle(val)}
+                        >
+                          <SelectTrigger className="h-7 text-xs bg-background">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="solid">Contínua (Sólida)</SelectItem>
+                            <SelectItem value="dashed">Tracejada</SelectItem>
+                            <SelectItem value="double">Dupla (Moldura)</SelectItem>
+                            <SelectItem value="none">Sem Borda</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <Select
+                          value={coverBorderColor}
+                          onValueChange={setCoverBorderColor}
+                          disabled={coverBorderStyle === "none"}
+                        >
+                          <SelectTrigger className="h-7 text-xs bg-background">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="#0f172a">Preta</SelectItem>
+                            <SelectItem value="#64748b">Cinza</SelectItem>
+                            <SelectItem value="#1e3a8a">Azul</SelectItem>
+                            <SelectItem value="#065f46">Verde</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      {coverBorderStyle !== "none" && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                            <span>Largura da Borda</span>
+                            <span className="font-mono font-semibold text-foreground">{coverBorderWidth}px</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-6 w-6 p-0 text-xs"
+                              onClick={() => setCoverBorderWidth((w) => Math.max(1, w - 1))}
+                            >
+                              -
+                            </Button>
+                            <input
+                              type="range"
+                              min={1}
+                              max={8}
+                              step={1}
+                              value={coverBorderWidth}
+                              onChange={(e) => setCoverBorderWidth(Number(e.target.value))}
+                              className="flex-1 accent-primary h-1.5 cursor-pointer"
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-6 w-6 p-0 text-xs"
+                              onClick={() => setCoverBorderWidth((w) => Math.min(8, w + 1))}
+                            >
+                              +
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
                   {/* Opção para cadastrar/exibir ou omitir Conselho Fiscal */}
                   <div className="space-y-2 pt-2 border-t border-border">
                     <label className="flex items-center gap-2 cursor-pointer text-xs font-medium">
@@ -735,7 +913,11 @@ export function FolderCoverAndLabelsModal({
                       <Label className="text-xs">Tamanho Fonte</Label>
                       <Select
                         value={fontSizeLevel}
-                        onValueChange={(val: any) => setFontSizeLevel(val)}
+                        onValueChange={(val: "sm" | "md" | "lg" | "xl") => {
+                          setFontSizeLevel(val);
+                          const scaleMap = { sm: 85, md: 105, lg: 125, xl: 150 };
+                          setLabelFontScale(scaleMap[val]);
+                        }}
                       >
                         <SelectTrigger className="h-8 text-xs bg-background">
                           <SelectValue />
@@ -748,6 +930,119 @@ export function FolderCoverAndLabelsModal({
                         </SelectContent>
                       </Select>
                     </div>
+                  </div>
+
+                  {/* Ajustes finos de Fontes e Logo */}
+                  <div className="space-y-2.5 bg-muted/40 p-2.5 rounded-lg border border-border text-xs">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] font-semibold">
+                        <span>Tamanho Geral da Fonte</span>
+                        <span className="font-mono text-primary">{labelFontScale}%</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 w-6 p-0 text-xs"
+                          onClick={() => setLabelFontScale((v) => Math.max(70, v - 10))}
+                        >
+                          -
+                        </Button>
+                        <input
+                          type="range"
+                          min={70}
+                          max={220}
+                          step={5}
+                          value={labelFontScale}
+                          onChange={(e) => setLabelFontScale(Number(e.target.value))}
+                          className="flex-1 accent-primary h-1.5 cursor-pointer"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 w-6 p-0 text-xs"
+                          onClick={() => setLabelFontScale((v) => Math.min(220, v + 10))}
+                        >
+                          +
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 pt-1 border-t border-border/60">
+                      <div className="flex items-center justify-between text-[11px] font-semibold">
+                        <span>Letra &quot;FECHAMENTO FINANCEIRO&quot;</span>
+                        <span className="font-mono text-primary">{closingTitleFontSizePx}px</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 w-6 p-0 text-xs"
+                          onClick={() => setClosingTitleFontSizePx((v) => Math.max(8, v - 1))}
+                        >
+                          -
+                        </Button>
+                        <input
+                          type="range"
+                          min={8}
+                          max={28}
+                          step={1}
+                          value={closingTitleFontSizePx}
+                          onChange={(e) => setClosingTitleFontSizePx(Number(e.target.value))}
+                          className="flex-1 accent-primary h-1.5 cursor-pointer"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 w-6 p-0 text-xs"
+                          onClick={() => setClosingTitleFontSizePx((v) => Math.min(28, v + 1))}
+                        >
+                          +
+                        </Button>
+                      </div>
+                    </div>
+
+                    {showLogoOnLabel && (
+                      <div className="space-y-1 pt-1 border-t border-border/60">
+                        <div className="flex items-center justify-between text-[11px] font-semibold">
+                          <span>Tamanho da Logo da Igreja</span>
+                          <span className="font-mono text-primary">{labelLogoSizePx}px</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-6 w-6 p-0 text-xs"
+                            onClick={() => setLabelLogoSizePx((v) => Math.max(20, v - 4))}
+                          >
+                            -
+                          </Button>
+                          <input
+                            type="range"
+                            min={20}
+                            max={160}
+                            step={2}
+                            value={labelLogoSizePx}
+                            onChange={(e) => setLabelLogoSizePx(Number(e.target.value))}
+                            className="flex-1 accent-primary h-1.5 cursor-pointer"
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-6 w-6 p-0 text-xs"
+                            onClick={() => setLabelLogoSizePx((v) => Math.min(160, v + 4))}
+                          >
+                            +
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -779,21 +1074,185 @@ export function FolderCoverAndLabelsModal({
                     </div>
                   </div>
 
-                  <div className="space-y-2 pt-2 border-t border-border text-xs">
-                    <label className="flex items-center gap-2 cursor-pointer">
+                  <div className="grid gap-1">
+                    <Label className="text-xs">Local de Guarda (Opcional)</Label>
+                    <Input
+                      className="text-xs h-8"
+                      value={archiveLocation}
+                      onChange={(e) => setArchiveLocation(e.target.value)}
+                      placeholder="Ex: Arquivo da Tesouraria / Gaveta 02"
+                    />
+                  </div>
+
+                  {/* Opções de Conteúdo, Assinaturas, Logo de Parâmetros e Bordas */}
+                  <div className="space-y-2.5 pt-2 border-t border-border bg-muted/30 p-2.5 rounded-lg border text-xs">
+                    <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">
+                      Conteúdo, Assinaturas & Logo (Parâmetros)
+                    </Label>
+                    <label className="flex items-center gap-2 cursor-pointer font-medium">
                       <Checkbox
-                        checked={showCutBorders}
-                        onCheckedChange={(c) => setShowCutBorders(Boolean(c))}
+                        checked={showBalance}
+                        onCheckedChange={(c) => setShowBalance(Boolean(c))}
                       />
-                      <span>Borda tracejada de corte (ajuda na tesoura)</span>
+                      <span>Exibir Saldo do Mês na etiqueta</span>
                     </label>
-                    <label className="flex items-center gap-2 cursor-pointer">
+                    <label className="flex items-center gap-2 cursor-pointer font-medium">
                       <Checkbox
                         checked={showLogoOnLabel}
                         onCheckedChange={(c) => setShowLogoOnLabel(Boolean(c))}
                       />
-                      <span>Exibir Logo da Igreja na etiqueta</span>
+                      <span>Exibir Logo dos Parâmetros</span>
                     </label>
+                    <label className="flex items-center gap-2 cursor-pointer font-medium">
+                      <Checkbox
+                        checked={showSignaturesOnLabel}
+                        onCheckedChange={(c) => setShowSignaturesOnLabel(Boolean(c))}
+                      />
+                      <span>Assinaturas no final (Pastor e Tesoureiro)</span>
+                    </label>
+                    {showSignaturesOnLabel && (
+                      <div className="pl-6 space-y-2 pt-0.5">
+                        <label className="flex items-center gap-2 cursor-pointer text-[11px] text-muted-foreground">
+                          <Checkbox
+                            checked={showDigitalSignatureOnLabel}
+                            onCheckedChange={(c) => setShowDigitalSignatureOnLabel(Boolean(c))}
+                          />
+                          <span>Usar assinatura digital (imagem dos Parâmetros)</span>
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <Input
+                            className="text-[11px] h-7"
+                            value={pastorName}
+                            onChange={(e) => setPastorName(e.target.value)}
+                            placeholder="Pastor Titular"
+                          />
+                          <Input
+                            className="text-[11px] h-7"
+                            value={tesoureiroName}
+                            onChange={(e) => setTesoureiroName(e.target.value)}
+                            placeholder="1º Tesoureiro(a)"
+                          />
+                        </div>
+                      </div>
+                    )}
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={showLabelFooter}
+                        onCheckedChange={(c) => setShowLabelFooter(Boolean(c))}
+                      />
+                      <span>Exibir rodapé (Conferido / Visto)</span>
+                    </label>
+                    {showLabelFooter && (
+                      <label className="flex items-center gap-2 cursor-pointer pl-6 text-muted-foreground">
+                        <Checkbox
+                          checked={showArchiveLocationOnLabel}
+                          onCheckedChange={(c) => setShowArchiveLocationOnLabel(Boolean(c))}
+                        />
+                        <span>Exibir local de guarda no rodapé</span>
+                      </label>
+                    )}
+
+                    <div className="pt-2 border-t border-border/70 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                          Bordas da Etiqueta
+                        </Label>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant={labelBorderStyle === "solid" && labelBorderWidth === 1 ? "default" : "outline"}
+                            size="sm"
+                            onClick={() => {
+                              setLabelBorderStyle("solid");
+                              setLabelBorderWidth(1);
+                            }}
+                            className="h-6 px-2 text-[10px]"
+                          >
+                            Borda Fina
+                          </Button>
+                          <Button
+                            type="button"
+                            variant={labelBorderStyle === "none" ? "default" : "outline"}
+                            size="sm"
+                            onClick={() => setLabelBorderStyle("none")}
+                            className="h-6 px-2 text-[10px]"
+                          >
+                            Sem
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <Select
+                          value={labelBorderStyle}
+                          onValueChange={(val: "dashed" | "solid" | "double" | "none") => setLabelBorderStyle(val)}
+                        >
+                          <SelectTrigger className="h-7 text-xs bg-background">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="dashed">Tracejada (Corte)</SelectItem>
+                            <SelectItem value="solid">Contínua (Sólida)</SelectItem>
+                            <SelectItem value="double">Dupla (Moldura)</SelectItem>
+                            <SelectItem value="none">Sem Borda</SelectItem>
+                          </SelectContent>
+                        </Select>
+
+                        <Select
+                          value={labelBorderColor}
+                          onValueChange={setLabelBorderColor}
+                          disabled={labelBorderStyle === "none"}
+                        >
+                          <SelectTrigger className="h-7 text-xs bg-background">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="#64748b">Cinza</SelectItem>
+                            <SelectItem value="#0f172a">Preta</SelectItem>
+                            <SelectItem value="#1e3a8a">Azul</SelectItem>
+                            <SelectItem value="#065f46">Verde</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      {labelBorderStyle !== "none" && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                            <span>Largura da Borda</span>
+                            <span className="font-mono font-semibold text-foreground">{labelBorderWidth}px</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-6 w-6 p-0 text-xs"
+                              onClick={() => setLabelBorderWidth((w) => Math.max(1, w - 1))}
+                            >
+                              -
+                            </Button>
+                            <input
+                              type="range"
+                              min={1}
+                              max={8}
+                              step={1}
+                              value={labelBorderWidth}
+                              onChange={(e) => setLabelBorderWidth(Number(e.target.value))}
+                              className="flex-1 accent-primary h-1.5 cursor-pointer"
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-6 w-6 p-0 text-xs"
+                              onClick={() => setLabelBorderWidth((w) => Math.min(8, w + 1))}
+                            >
+                              +
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   <div className="space-y-2 pt-2">
@@ -906,27 +1365,37 @@ export function FolderCoverAndLabelsModal({
               /* PREVIEW DA CAPA DA PASTA A4 */
               <div
                 id="printable-folder-cover-area"
-                className="w-[210mm] min-h-[297mm] bg-white text-slate-900 shadow-2xl p-[18mm] rounded-sm border border-slate-300 flex flex-col justify-between my-2 text-left select-text"
+                className="w-[210mm] min-h-[297mm] bg-white text-slate-900 shadow-2xl p-[18mm] rounded-sm flex flex-col justify-between my-2 text-left select-text"
                 style={{
                   fontFamily: "Arial, 'Helvetica Neue', Helvetica, sans-serif",
                   boxSizing: "border-box",
+                  borderStyle: coverBorderStyle === "none" ? "none" : coverBorderStyle,
+                  borderWidth:
+                    coverBorderStyle === "none"
+                      ? 0
+                      : `${coverBorderStyle === "double" ? Math.max(3, coverBorderWidth) : coverBorderWidth}px`,
+                  borderColor: coverBorderColor,
                 }}
               >
                 {/* Cabeçalho */}
                 <div>
                   <div className="flex items-center justify-between border-b-2 border-slate-900 pb-4 mb-5">
                     <div className="flex items-center gap-4">
-                      {registeredLogo ? (
+                      {showLogoOnCover && registeredLogo ? (
                         <img
                           src={registeredLogo}
                           alt="Brasão"
-                          className="h-16 w-16 object-contain shrink-0"
+                          style={{ height: `${coverLogoSizePx}px`, width: "auto", maxWidth: "150px" }}
+                          className="object-contain shrink-0"
                         />
-                      ) : (
-                        <div className="h-16 w-16 rounded-full border-2 border-slate-900 flex items-center justify-center font-bold text-lg shrink-0">
+                      ) : showLogoOnCover ? (
+                        <div
+                          style={{ height: `${coverLogoSizePx}px`, width: `${coverLogoSizePx}px` }}
+                          className="rounded-full border-2 border-slate-900 flex items-center justify-center font-bold text-lg shrink-0"
+                        >
                           IEPC
                         </div>
-                      )}
+                      ) : null}
                       <div>
                         <h1 className="text-base font-extrabold tracking-wide uppercase leading-tight text-slate-900">
                           {customChurchName}
@@ -962,50 +1431,52 @@ export function FolderCoverAndLabelsModal({
                     </div>
                   </div>
 
-                  {/* Resumo Contábil do Mês */}
-                  <div className="mb-6">
-                    <div className="text-xs font-extrabold uppercase tracking-wider text-slate-900 mb-2 border-b border-slate-300 pb-1 flex items-center justify-between">
-                      <span>1. Demonstrativo Contábil do Fechamento</span>
-                      <span className="text-[10px] font-normal text-slate-600">
-                        {monthMetrics.totalTransacoes} lançamentos conferidos
-                      </span>
+                  {/* Resumo Contábil do Mês (Opcional) */}
+                  {showBalance && (
+                    <div className="mb-6">
+                      <div className="text-xs font-extrabold uppercase tracking-wider text-slate-900 mb-2 border-b border-slate-300 pb-1 flex items-center justify-between">
+                        <span>1. Demonstrativo Contábil do Fechamento</span>
+                        <span className="text-[10px] font-normal text-slate-600">
+                          {monthMetrics.totalTransacoes} lançamentos conferidos
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-2 text-center">
+                        <div className="border border-slate-400 p-2.5 rounded-sm bg-slate-50">
+                          <div className="text-[9px] font-bold uppercase text-slate-600">Saldo Anterior</div>
+                          <div className="text-xs font-black font-mono text-slate-900 mt-1">
+                            R$ {monthMetrics.saldoAnterior.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                          </div>
+                        </div>
+
+                        <div className="border border-slate-400 p-2.5 rounded-sm bg-emerald-50/70">
+                          <div className="text-[9px] font-bold uppercase text-emerald-800">Total Receitas (+)</div>
+                          <div className="text-xs font-black font-mono text-emerald-800 mt-1">
+                            + R$ {monthMetrics.totalEntradas.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                          </div>
+                        </div>
+
+                        <div className="border border-slate-400 p-2.5 rounded-sm bg-rose-50/70">
+                          <div className="text-[9px] font-bold uppercase text-rose-800">Total Despesas (-)</div>
+                          <div className="text-xs font-black font-mono text-rose-800 mt-1">
+                            - R$ {monthMetrics.totalSaidas.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                          </div>
+                        </div>
+
+                        <div className="border-2 border-slate-900 p-2.5 rounded-sm bg-blue-50/70">
+                          <div className="text-[9px] font-bold uppercase text-blue-900">Saldo Final em Caixa</div>
+                          <div className="text-xs font-black font-mono text-blue-900 mt-1">
+                            R$ {monthMetrics.saldoFinal.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                      </div>
                     </div>
-
-                    <div className="grid grid-cols-4 gap-2 text-center">
-                      <div className="border border-slate-400 p-2.5 rounded-sm bg-slate-50">
-                        <div className="text-[9px] font-bold uppercase text-slate-600">Saldo Anterior</div>
-                        <div className="text-xs font-black font-mono text-slate-900 mt-1">
-                          R$ {monthMetrics.saldoAnterior.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                        </div>
-                      </div>
-
-                      <div className="border border-slate-400 p-2.5 rounded-sm bg-emerald-50/70">
-                        <div className="text-[9px] font-bold uppercase text-emerald-800">Total Receitas (+)</div>
-                        <div className="text-xs font-black font-mono text-emerald-800 mt-1">
-                          + R$ {monthMetrics.totalEntradas.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                        </div>
-                      </div>
-
-                      <div className="border border-slate-400 p-2.5 rounded-sm bg-rose-50/70">
-                        <div className="text-[9px] font-bold uppercase text-rose-800">Total Despesas (-)</div>
-                        <div className="text-xs font-black font-mono text-rose-800 mt-1">
-                          - R$ {monthMetrics.totalSaidas.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                        </div>
-                      </div>
-
-                      <div className="border-2 border-slate-900 p-2.5 rounded-sm bg-blue-50/70">
-                        <div className="text-[9px] font-bold uppercase text-blue-900">Saldo Final em Caixa</div>
-                        <div className="text-xs font-black font-mono text-blue-900 mt-1">
-                          R$ {monthMetrics.saldoFinal.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                  )}
 
                   {/* Checklist dos Documentos Contidos */}
                   <div className="mb-6">
                     <div className="text-xs font-extrabold uppercase tracking-wider text-slate-900 mb-2 border-b border-slate-300 pb-1">
-                      2. Relação de Documentos Físicos Arquivados Nesta Pasta
+                      {showBalance ? "2." : "1."} Relação de Documentos Físicos Arquivados Nesta Pasta
                     </div>
 
                     <div className="border border-slate-400 rounded-sm p-3 bg-white space-y-2 text-xs">
@@ -1112,90 +1583,166 @@ export function FolderCoverAndLabelsModal({
                   fontFamily: "Arial, 'Helvetica Neue', Helvetica, sans-serif",
                 }}
               >
-                {Array.from({ length: labelCopies }).map((_, idx) => (
-                  <div
-                    key={idx}
-                    className={`bg-white text-slate-900 p-3 flex flex-col justify-between ${
-                      showCutBorders ? "border-2 border-dashed border-slate-400" : "border border-slate-200"
-                    }`}
-                    style={{
-                      width: `${customWidthMm}mm`,
-                      height: `${customHeightMm}mm`,
-                      boxSizing: "border-box",
-                      overflow: "hidden",
-                    }}
-                  >
-                    {/* Conteúdo da Etiqueta */}
-                    <div className="flex flex-col items-center text-center h-full justify-between">
-                      {/* Topo da Etiqueta */}
-                      <div className="w-full">
-                        {showLogoOnLabel && registeredLogo && (
-                          <div className="flex justify-center mb-1">
-                            <img
-                              src={registeredLogo}
-                              alt="Logo"
-                              className="h-8 w-8 object-contain"
-                            />
-                          </div>
-                        )}
-                        <div
-                          className={`font-black uppercase tracking-wider text-slate-900 leading-tight ${
-                            fontSizeLevel === "xl"
-                              ? "text-sm"
-                              : fontSizeLevel === "lg"
-                              ? "text-xs"
-                              : "text-[10px]"
-                          }`}
-                        >
-                          {customChurchName}
-                        </div>
-                        {showSeparateBranchSubtitle && (
-                          <div className="text-[9px] font-semibold text-slate-600 uppercase mt-0.5">
-                            {customBranchName}
-                          </div>
-                        )}
-                        <div className="w-full border-b-2 border-slate-900 my-1.5" />
-                      </div>
+                {Array.from({ length: labelCopies }).map((_, idx) => {
+                  const fontMult = labelFontScale / 100;
+                  const churchNamePx = Math.max(8, Math.round(11.5 * fontMult));
+                  const branchSubPx = Math.max(7, Math.round(8.5 * fontMult));
+                  const monthPx = Math.max(10, Math.round(14 * fontMult));
+                  const folderPx = Math.max(8, Math.round(10 * fontMult));
+                  const balancePx = Math.max(8, Math.round(9.5 * fontMult));
+                  const sigNamePx = Math.max(7, Math.round(7.5 * fontMult));
+                  const sigRolePx = Math.max(6, Math.round(6.5 * fontMult));
 
-                      {/* Miolo em Destaque */}
-                      <div className="w-full my-auto py-1">
-                        <div className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">
-                          FECHAMENTO FINANCEIRO
+                  return (
+                    <div
+                      key={idx}
+                      className="bg-white text-slate-900 p-3 flex flex-col justify-between"
+                      style={{
+                        width: `${customWidthMm}mm`,
+                        height: `${customHeightMm}mm`,
+                        boxSizing: "border-box",
+                        overflow: "hidden",
+                        borderStyle: labelBorderStyle === "none" ? "none" : labelBorderStyle,
+                        borderWidth:
+                          labelBorderStyle === "none"
+                            ? 0
+                            : `${labelBorderStyle === "double" ? Math.max(3, labelBorderWidth) : labelBorderWidth}px`,
+                        borderColor: labelBorderColor,
+                      }}
+                    >
+                      {/* Conteúdo da Etiqueta */}
+                      <div className="flex flex-col items-center text-center h-full justify-between">
+                        {/* Topo da Etiqueta */}
+                        <div className="w-full">
+                          {showLogoOnLabel && registeredLogo && (
+                            <div className="flex justify-center mb-1.5">
+                              <img
+                                src={registeredLogo}
+                                alt="Logo"
+                                style={{ height: `${labelLogoSizePx}px`, width: "auto", maxWidth: "100%" }}
+                                className="object-contain"
+                              />
+                            </div>
+                          )}
+                          <div
+                            className="font-black uppercase tracking-wider text-slate-900 leading-tight"
+                            style={{ fontSize: `${churchNamePx}px` }}
+                          >
+                            {customChurchName}
+                          </div>
+                          {showSeparateBranchSubtitle && (
+                            <div
+                              className="font-semibold text-slate-600 uppercase mt-0.5 leading-tight"
+                              style={{ fontSize: `${branchSubPx}px` }}
+                            >
+                              {customBranchName}
+                            </div>
+                          )}
+                          <div className="w-full border-b-2 border-slate-900 my-1.5" />
                         </div>
-                        <div
-                          className={`font-black uppercase text-slate-950 mt-0.5 ${
-                            fontSizeLevel === "xl"
-                              ? "text-base"
-                              : fontSizeLevel === "lg"
-                              ? "text-sm"
-                              : fontSizeLevel === "md"
-                              ? "text-xs"
-                              : "text-[11px]"
-                          }`}
-                        >
-                          {monthLabel}
-                        </div>
-                        <div className="mt-1 inline-block bg-slate-900 text-white font-extrabold text-[10px] px-2 py-0.5 rounded-xs uppercase">
-                          {folderNumber}
-                        </div>
-                        <div className="text-[9px] font-semibold text-slate-700 mt-1">
-                          Saldo: R$ {monthMetrics.saldoFinal.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                        </div>
-                      </div>
 
-                      {/* Rodapé da Etiqueta */}
-                      <div className="w-full border-t border-slate-300 pt-1 text-[8px] text-slate-600">
-                        <div className="flex justify-between items-center font-bold">
-                          <span>CONFERIDO</span>
-                          <span>VISTO: _________</span>
+                        {/* Miolo em Destaque */}
+                        <div className="w-full my-auto py-1">
+                          <div
+                            className="font-bold text-slate-600 uppercase tracking-widest leading-tight"
+                            style={{ fontSize: `${closingTitleFontSizePx}px` }}
+                          >
+                            FECHAMENTO FINANCEIRO
+                          </div>
+                          <div
+                            className="font-black uppercase text-slate-950 mt-0.5 leading-tight"
+                            style={{ fontSize: `${monthPx}px` }}
+                          >
+                            {monthLabel}
+                          </div>
+                          <div
+                            className="mt-1.5 inline-block bg-slate-900 text-white font-extrabold px-2.5 py-0.5 rounded-xs uppercase"
+                            style={{ fontSize: `${folderPx}px` }}
+                          >
+                            {folderNumber}
+                          </div>
+                          {showBalance && (
+                            <div
+                              className="font-semibold text-slate-700 mt-1"
+                              style={{ fontSize: `${balancePx}px` }}
+                            >
+                              Saldo: R$ {monthMetrics.saldoFinal.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                            </div>
+                          )}
                         </div>
-                        <div className="text-[7px] text-slate-400 mt-0.5">
-                          {archiveLocation}
+
+                        {/* Bloco Final: Assinaturas (Parâmetros) + Rodapé */}
+                        <div className="w-full space-y-1.5">
+                          {showSignaturesOnLabel && (
+                            <div className="w-full border-t border-slate-300 pt-1.5">
+                              <div className={customWidthMm >= 52 ? "grid grid-cols-2 gap-2 text-center" : "flex flex-col gap-1.5 text-center"}>
+                                <div className="flex flex-col items-center justify-end min-w-0">
+                                  {showDigitalSignatureOnLabel && churchLeadership.pastor.signatureUrl && (
+                                    <img
+                                      src={churchLeadership.pastor.signatureUrl}
+                                      alt="Assinatura Pastor"
+                                      className="h-6 w-auto max-w-full object-contain mb-0.5"
+                                    />
+                                  )}
+                                  <div className="w-full border-b border-slate-800 mb-0.5" />
+                                  <div
+                                    className="font-bold uppercase text-slate-900 leading-tight truncate max-w-full"
+                                    style={{ fontSize: `${sigNamePx}px` }}
+                                  >
+                                    {pastorName || "Pastor Titular"}
+                                  </div>
+                                  <div
+                                    className="text-slate-600 leading-tight"
+                                    style={{ fontSize: `${sigRolePx}px` }}
+                                  >
+                                    Pastor Titular
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-col items-center justify-end min-w-0">
+                                  {showDigitalSignatureOnLabel && churchLeadership.tesoureiro.signatureUrl && (
+                                    <img
+                                      src={churchLeadership.tesoureiro.signatureUrl}
+                                      alt="Assinatura Tesoureiro"
+                                      className="h-6 w-auto max-w-full object-contain mb-0.5"
+                                    />
+                                  )}
+                                  <div className="w-full border-b border-slate-800 mb-0.5" />
+                                  <div
+                                    className="font-bold uppercase text-slate-900 leading-tight truncate max-w-full"
+                                    style={{ fontSize: `${sigNamePx}px` }}
+                                  >
+                                    {tesoureiroName || "1º Tesoureiro(a)"}
+                                  </div>
+                                  <div
+                                    className="text-slate-600 leading-tight"
+                                    style={{ fontSize: `${sigRolePx}px` }}
+                                  >
+                                    1º Tesoureiro(a)
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {showLabelFooter && (
+                            <div className="w-full border-t border-slate-300 pt-1 text-[8px] text-slate-600">
+                              <div className="flex justify-between items-center font-bold">
+                                <span>CONFERIDO</span>
+                                <span>VISTO: _________</span>
+                              </div>
+                              {showArchiveLocationOnLabel && (
+                                <div className="text-[7px] text-slate-400 mt-0.5 truncate">
+                                  {archiveLocation}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

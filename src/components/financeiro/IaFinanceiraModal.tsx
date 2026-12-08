@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   Dialog,
   DialogContent,
@@ -46,7 +46,9 @@ import { collection, addDoc, serverTimestamp } from "@/lib/sandboxFirestore";
 import { getTodayLocalISO, normalizeIsoDate, normalizeTxType, roundCurrency } from "@/lib/financialUtils";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { drawSafeChurchReportHeader, drawFinancialReportSignatures, getRegisteredChurchLogo } from "@/lib/churchLogoHelper";
+import { drawSafeChurchReportHeader, drawFinancialReportSignatures } from "@/lib/churchLogoHelper";
+import { getChurchLeadershipConfig, getResolvedReportChurchConfig } from "@/lib/churchConfigHelper";
+import { useBranch } from "@/contexts/BranchContext";
 import { MonthYearPicker } from "@/components/common/MonthYearPicker";
 
 interface Transaction {
@@ -97,13 +99,43 @@ export function IaFinanceiraModal({
   const [ocrNotes, setOcrNotes] = useState<string>("");
   const [isSavingOcrTx, setIsSavingOcrTx] = useState(false);
 
+  const { branches } = useBranch();
+  const [configVersion, setConfigVersion] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => setConfigVersion((v) => v + 1);
+    window.addEventListener("churchConfigUpdated", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("churchConfigUpdated", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
+  const churchLeadership = useMemo(() => {
+    return getChurchLeadershipConfig(activeBranchId, branches);
+  }, [activeBranchId, branches, isOpen, configVersion]);
+
+  const resolvedChurchConfig = useMemo(() => {
+    return getResolvedReportChurchConfig(activeBranchId, branches);
+  }, [activeBranchId, branches, isOpen, configVersion]);
+
   // --- TAB 2: Parecer da Tesouraria para Assembleia ---
   const now = new Date();
   const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const [parecerPeriod, setParecerPeriod] = useState<string>(currentMonthStr);
   const [isGeneratingParecer, setIsGeneratingParecer] = useState(false);
   const [generatedParecer, setGeneratedParecer] = useState<string>("");
-  const [responsibleName, setResponsibleName] = useState<string>("Tesouraria Geral");
+  const [responsibleName, setResponsibleName] = useState<string>(
+    () => churchLeadership.tesoureiro.name || "Tesouraria Geral"
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (churchLeadership.tesoureiro.name) {
+      setResponsibleName(churchLeadership.tesoureiro.name);
+    }
+  }, [isOpen, activeBranchId, churchLeadership.tesoureiro.name]);
 
   // --- TAB 3: Diagnóstico & Economia Inteligente ---
   const [isAnalyzingFinance, setIsAnalyzingFinance] = useState(false);
@@ -274,7 +306,7 @@ export function IaFinanceiraModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           period: parecerPeriod,
-          churchName: "Igreja Evangélica Pentecostal O Brasil Para Cristo",
+          churchName: resolvedChurchConfig.nome || "Igreja Evangélica Pentecostal O Brasil Para Cristo",
           branchName: activeBranchName,
           responsibleName,
           summary: {
@@ -321,14 +353,12 @@ export function IaFinanceiraModal({
         format: "a4",
       });
 
-      const churchData = {
-        razaoSocial: "Igreja Evangélica Pentecostal O Brasil Para Cristo",
-        nomeFantasia: activeBranchName,
-        logoDataUrl: getRegisteredChurchLogo(activeBranchId),
-      };
+      const freshChurchConfig = getResolvedReportChurchConfig(activeBranchId, branches);
 
-      drawSafeChurchReportHeader(doc, {
-        churchData,
+      const headerRes = drawSafeChurchReportHeader(doc, {
+        churchData: freshChurchConfig,
+        activeBranchId,
+        activeBranchName,
         title: "PARECER EXECUTIVO DA TESOURARIA - ASSEMBLEIA GERAL",
         subtitle: `Período de Apuração: ${parecerPeriod} | Emitido em: ${new Date().toLocaleDateString("pt-BR")}`
       });
@@ -337,11 +367,23 @@ export function IaFinanceiraModal({
       doc.setFontSize(10);
       doc.setTextColor(30, 41, 59);
 
-      const splitText = doc.splitTextToSize(generatedParecer, 180);
-      doc.text(splitText, 15, 52);
+      const splitText: string[] = doc.splitTextToSize(generatedParecer, 180);
+      let currentY = Math.max(48, headerRes.nextY + 2);
+      const pageBottomLimit = 274;
+      const lineHeight = 5;
 
-      const finalY = Math.min(240, 52 + splitText.length * 5 + 10);
-      drawFinancialReportSignatures(doc, churchData, finalY);
+      splitText.forEach((line) => {
+        if (currentY + lineHeight > pageBottomLimit) {
+          doc.addPage();
+          currentY = 20;
+        }
+        doc.text(line, 15, currentY);
+        currentY += lineHeight;
+      });
+
+      drawFinancialReportSignatures(doc, freshChurchConfig, currentY + 10, {
+        branchId: activeBranchId,
+      });
 
       doc.save(`parecer-tesouraria-${parecerPeriod}.pdf`);
       toast.success("PDF do Parecer gerado com sucesso!");

@@ -2,8 +2,8 @@ import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { getRegisteredChurchLogo, drawChurchLogoInPdf, isFallbackDefaultLogo } from "@/lib/churchLogoHelper";
-import { getChurchLeadershipConfig } from "@/lib/churchConfigHelper";
+import { getRegisteredChurchLogo, drawChurchLogoInPdf, drawFinancialReportSignatures, isFallbackDefaultLogo } from "@/lib/churchLogoHelper";
+import { getResolvedReportChurchConfig } from "@/lib/churchConfigHelper";
 import { formatLocalDateBR, isIncomeTx } from "./financialUtils";
 
 export interface D3ExportMonthlyItem {
@@ -651,46 +651,23 @@ export async function exportD3FinancialReportToPdf(options: D3ExportOptions): Pr
     : `O exercício de ${selectedYear} encerrou com saldo DEFICITÁRIO de R$ ${totals.saldoLiquido.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}. Recomenda-se a contenção de gastos não essenciais e reavaliação dos centros de custo para o próximo período fiscal.`;
   doc.text(doc.splitTextToSize(statusParecer, pageWidth - 2 * margin - 8), margin + 4, yP2 + 13);
 
-  yP2 += 36;
+  yP2 += 30;
 
-  // Assinaturas Oficiais (sempre buscando de Parâmetros quando não informado)
-  const leadership = getChurchLeadershipConfig(branchId);
-  const pastorName = churchInfo?.pastorTitular?.trim() || leadership.pastor.name?.trim() || "Pastor Presidente / Titular";
-  const tesoureiroName = churchInfo?.tesoureiro1?.trim() || leadership.tesoureiro.name?.trim() || "1º Tesoureiro(a) Geral";
-  const pastorSig = churchInfo?.pastorSignatureUrl || leadership.pastor.signatureUrl || "";
-  const tesoureiroSig = churchInfo?.tesoureiro1SignatureUrl || leadership.tesoureiro.signatureUrl || "";
-
-  const sigWidth = 72;
-  const sigX1 = margin + 12;
-  const sigX2 = pageWidth - margin - sigWidth - 12;
-
-  const drawImgIfPresent = (url: string, centerX: number, lineY: number) => {
-    if (!url || !url.startsWith("data:image")) return;
-    try {
-      const fmt = url.includes("jpeg") || url.includes("jpg") ? "JPEG" : "PNG";
-      doc.addImage(url, fmt, centerX - 18, lineY - 12, 36, 11, undefined, "FAST");
-    } catch {
-      // ignore invalid image
-    }
+  // Assinaturas Oficiais (sempre buscando todos os responsáveis e assinaturas de Parâmetros)
+  const resolvedFallback = getResolvedReportChurchConfig(branchId);
+  const mergedChurchForSignatures = {
+    ...resolvedFallback,
+    ...(churchInfo || {}),
+    pastorTitular: churchInfo?.pastorTitular?.trim() || resolvedFallback.pastorTitular,
+    pastorSignatureUrl: churchInfo?.pastorSignatureUrl || resolvedFallback.pastorSignatureUrl,
+    tesoureiro1: churchInfo?.tesoureiro1?.trim() || resolvedFallback.tesoureiro1,
+    tesoureiro1SignatureUrl: churchInfo?.tesoureiro1SignatureUrl || resolvedFallback.tesoureiro1SignatureUrl,
+    tesoureiro2: resolvedFallback.tesoureiro2,
+    tesoureiro2SignatureUrl: resolvedFallback.tesoureiro2SignatureUrl,
+    secretario1: resolvedFallback.secretario1,
+    secretario1SignatureUrl: resolvedFallback.secretario1SignatureUrl,
   };
-  drawImgIfPresent(pastorSig, sigX1 + sigWidth / 2, yP2);
-  drawImgIfPresent(tesoureiroSig, sigX2 + sigWidth / 2, yP2);
-
-  doc.setDrawColor(100, 116, 139);
-  doc.line(sigX1, yP2, sigX1 + sigWidth, yP2);
-  doc.line(sigX2, yP2, sigX2 + sigWidth, yP2);
-
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text(pastorName.toUpperCase(), sigX1 + sigWidth / 2, yP2 + 5, { align: "center", maxWidth: sigWidth });
-  doc.text(tesoureiroName.toUpperCase(), sigX2 + sigWidth / 2, yP2 + 5, { align: "center", maxWidth: sigWidth });
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7);
-  doc.setTextColor(100, 116, 139);
-  doc.text("Pastor Presidente / Titular", sigX1 + sigWidth / 2, yP2 + 9, { align: "center" });
-  doc.text("1º Tesoureiro(a) Geral", sigX2 + sigWidth / 2, yP2 + 9, { align: "center" });
+  drawFinancialReportSignatures(doc, mergedChurchForSignatures, yP2, { branchId });
 
   // Rodapé dinâmico em todas as páginas
   const totalPages = doc.getNumberOfPages();

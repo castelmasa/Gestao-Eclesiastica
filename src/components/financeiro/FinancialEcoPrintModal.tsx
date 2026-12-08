@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Printer, Download, EyeOff, Eye } from "lucide-react"
 import { toast } from "sonner"
 import { getRegisteredChurchLogo, drawChurchLogoInPdf, drawSafeChurchReportHeader, drawFinancialReportSignatures, isFallbackDefaultLogo } from "@/lib/churchLogoHelper"
-import { getResolvedReportChurchConfig } from "@/lib/churchConfigHelper"
+import { getChurchLeadershipConfig, getResolvedReportChurchConfig } from "@/lib/churchConfigHelper"
 import { mergeChurchConfigs } from "@/lib/churchConfigSync"
 import { useBranch } from "@/contexts/BranchContext"
 import { dateToLocalISO, formatLocalDateBR, isIncomeTx, normalizeIsoDate, normalizeTxType, roundCurrency } from "@/lib/financialUtils"
@@ -65,15 +65,18 @@ export function FinancialEcoPrintModal({
 
   // Church config e logo oficial cadastrado via módulo Parâmetros
   const [churchConfig, setChurchConfig] = useState<any>(() => getResolvedReportChurchConfig(activeBranch, branches))
+  const [leadershipConfig, setLeadershipConfig] = useState(() => getChurchLeadershipConfig(activeBranch, branches))
 
   const [churchLogo, setChurchLogo] = useState<string | null>(null)
 
   useEffect(() => {
     const updateLogo = () => {
       const resolved = getResolvedReportChurchConfig(activeBranch, branches)
+      const leadership = getChurchLeadershipConfig(activeBranch, branches)
       const logo = resolved.logoDataUrl || getRegisteredChurchLogo(activeBranch)
       setChurchLogo(logo)
       setChurchConfig(resolved)
+      setLeadershipConfig(leadership)
     }
     updateLogo()
     window.addEventListener("churchConfigUpdated", updateLogo)
@@ -269,12 +272,13 @@ export function FinancialEcoPrintModal({
 
   const handleDownloadPdf = () => {
     try {
+      const freshChurchConfig = getResolvedReportChurchConfig(activeBranch, branches);
       const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" })
       const typeLabel = filterType === 'entrada' ? 'DE ENTRADAS' : filterType === 'saida' ? 'DE SAÍDAS' : 'CONSOLIDADO';
       const headerRes = drawSafeChurchReportHeader(doc, {
         title: `RELATÓRIO FINANCEIRO ${typeLabel} - ${activeBranchName.toUpperCase()}`,
         subtitle: `Mês de Apuração: ${monthLabel} | Formato: ${reportFormat === 'analitico' ? 'Analítico' : 'Sintético'} | Emissão: ${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`,
-        churchData: churchConfig,
+        churchData: freshChurchConfig,
         activeBranchId: activeBranch,
         activeBranchName: activeBranchName,
         leftMargin: 14,
@@ -399,7 +403,7 @@ export function FinancialEcoPrintModal({
 
       if (showSignatures) {
         const finalPdfY = (doc as any).lastAutoTable?.finalY || 160;
-        drawFinancialReportSignatures(doc, churchConfig, finalPdfY + 10, { branchId: activeBranch });
+        drawFinancialReportSignatures(doc, freshChurchConfig, finalPdfY + 10, { branchId: activeBranch });
       }
 
       const pageCount = doc.getNumberOfPages();
@@ -787,40 +791,51 @@ export function FinancialEcoPrintModal({
               </table>
             </div>
 
-            {/* Linhas de Assinatura */}
-            {showSignatures && (
-              <div className="mt-8 pt-6 border-t border-dashed border-black avoid-page-break">
-                <div className="text-center text-[9px] mb-6 font-semibold">
-                  Declaro que as informações acima conferem com os livros e comprovantes fiscais arquivados na secretaria da igreja.
-                </div>
-                <div className="flex justify-between items-end px-8 text-center text-[9px]">
-                  <div className="w-[60mm] flex flex-col items-center">
-                    {churchConfig?.pastorSignatureUrl && (
-                      <img 
-                        src={churchConfig.pastorSignatureUrl} 
-                        alt="Assinatura Pastor" 
-                        className="h-12 w-auto max-w-[50mm] object-contain mb-1 filter contrast-125" 
-                      />
-                    )}
-                    <div className="w-full border-b border-black mb-1"></div>
-                    <div className="font-bold uppercase">{churchConfig?.pastorTitular || "Pastor Presidente / Titular"}</div>
-                    <div className="text-[8px] text-gray-600">Visto da Liderança</div>
+            {/* Linhas de Assinatura (sincronizadas com Parâmetros) */}
+            {showSignatures && (() => {
+              const pastorName = churchConfig?.pastorTitular?.trim() || leadershipConfig.pastor.name || "Pastor Presidente / Titular";
+              const pastorSig = churchConfig?.pastorSignatureUrl || leadershipConfig.pastor.signatureUrl || "";
+              const tesoureiroName = churchConfig?.tesoureiro1?.trim() || leadershipConfig.tesoureiro.name || "1º Tesoureiro(a) Geral";
+              const tesoureiroSig = churchConfig?.tesoureiro1SignatureUrl || leadershipConfig.tesoureiro.signatureUrl || "";
+              const tesoureiro2Name = churchConfig?.tesoureiro2?.trim() || leadershipConfig.tesoureiro2.name || "";
+              const tesoureiro2Sig = churchConfig?.tesoureiro2SignatureUrl || leadershipConfig.tesoureiro2.signatureUrl || "";
+              const secretarioName = churchConfig?.secretario1?.trim() || leadershipConfig.secretaria.name || "";
+              const secretarioSig = churchConfig?.secretario1SignatureUrl || leadershipConfig.secretaria.signatureUrl || "";
+
+              const htmlSignatories = [
+                { name: pastorName, role: "Pastor Presidente / Titular", sig: pastorSig },
+                { name: tesoureiroName, role: "1º Tesoureiro(a) Geral", sig: tesoureiroSig },
+              ];
+              if (tesoureiro2Name) {
+                htmlSignatories.push({ name: tesoureiro2Name, role: "2º Tesoureiro(a)", sig: tesoureiro2Sig });
+              } else if (secretarioName) {
+                htmlSignatories.push({ name: secretarioName, role: "1º Secretário(a)", sig: secretarioSig });
+              }
+
+              return (
+                <div className="mt-8 pt-6 border-t border-dashed border-black avoid-page-break">
+                  <div className="text-center text-[9px] mb-6 font-semibold">
+                    Declaro para os devidos fins que as informações acima conferem com os livros e comprovantes arquivados na secretaria/tesouraria.
                   </div>
-                  <div className="w-[60mm] flex flex-col items-center">
-                    {churchConfig?.tesoureiro1SignatureUrl && (
-                      <img 
-                        src={churchConfig.tesoureiro1SignatureUrl} 
-                        alt="Assinatura Tesoureiro" 
-                        className="h-12 w-auto max-w-[50mm] object-contain mb-1 filter contrast-125" 
-                      />
-                    )}
-                    <div className="w-full border-b border-black mb-1"></div>
-                    <div className="font-bold uppercase">{churchConfig?.tesoureiro1 || "1º Tesoureiro(a) Geral"}</div>
-                    <div className="text-[8px] text-gray-600">Responsável Financeiro</div>
+                  <div className={`grid ${htmlSignatories.length === 3 ? "grid-cols-3 gap-5 px-2" : "grid-cols-2 gap-10 px-8"} items-end text-center text-[9px]`}>
+                    {htmlSignatories.map((sigItem, i) => (
+                      <div key={i} className="flex flex-col items-center">
+                        {sigItem.sig && (
+                          <img
+                            src={sigItem.sig}
+                            alt={`Assinatura ${sigItem.role}`}
+                            className="h-12 w-auto max-w-[48mm] object-contain mb-1 filter contrast-125"
+                          />
+                        )}
+                        <div className="w-full border-b border-black mb-1"></div>
+                        <div className="font-bold uppercase">{sigItem.name}</div>
+                        <div className="text-[8px] text-gray-600">{sigItem.role}</div>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Rodapé Econômico */}
             <div className="mt-6 text-center text-[8px] text-gray-500 border-t border-black/30 pt-1">

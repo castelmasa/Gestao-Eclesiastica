@@ -253,6 +253,31 @@
         "createdBy": { "type": "string", "maxLength": 150 }
       },
       "required": ["name", "url", "createdAt"]
+    },
+    "CashClosing": {
+      "title": "CashClosing",
+      "description": "Cash count and closing reconciliation sheet (bills and coins)",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "maxLength": 30 },
+        "yearMonth": { "type": "string", "maxLength": 10 },
+        "label": { "type": "string", "maxLength": 160 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchName": { "type": "string", "maxLength": 160 },
+        "responsibleName": { "type": "string", "maxLength": 150 },
+        "notesTotal": { "type": "number" },
+        "coinsTotal": { "type": "number" },
+        "otherCashTotal": { "type": "number" },
+        "bankBalanceDeducted": { "type": "number" },
+        "totalCounted": { "type": "number" },
+        "expectedCashBalance": { "type": "number" },
+        "difference": { "type": "number" },
+        "status": { "type": "string", "enum": ["conferido", "sobra", "falta"] },
+        "observations": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["date", "yearMonth", "branchId", "totalCounted", "expectedCashBalance", "difference"]
     }
   },
   "firestore": {
@@ -311,6 +336,10 @@
     "certificate_backgrounds/{id}": {
       "schema": { "$ref": "#/entities/CertificateBackground" },
       "description": "Organized library of certificate background images linked by certificate model"
+    },
+    "cash_closings/{closingId}": {
+      "schema": { "$ref": "#/entities/CashClosing" },
+      "description": "Saved cash closing counting sheets (bills, coins, and reconciliation)"
     }
   }
 }

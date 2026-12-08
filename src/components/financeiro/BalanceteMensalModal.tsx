@@ -454,16 +454,23 @@ export function BalanceteMensalModal({
 
         const sigY1 = currentY + (includeConselhoFiscal ? 14 : 8);
 
+        const resolveSigFmt = (url: string) => {
+          const lower = url.toLowerCase();
+          if (lower.startsWith("data:image/jpeg") || lower.startsWith("data:image/jpg")) return "JPEG";
+          if (lower.startsWith("data:image/webp")) return "WEBP";
+          return "PNG";
+        };
+
         // Assinatura digital do Pastor
         if (pastorSignatureUrl && pastorSignatureUrl.startsWith("data:image")) {
           try {
-            doc.addImage(pastorSignatureUrl, "PNG", 35, sigY1 - 13, 40, 12, undefined, "FAST");
+            doc.addImage(pastorSignatureUrl, resolveSigFmt(pastorSignatureUrl), 35, sigY1 - 13, 40, 12, undefined, "FAST");
           } catch {}
         }
         // Assinatura digital do Tesoureiro
         if (tesoureiroSignatureUrl && tesoureiroSignatureUrl.startsWith("data:image")) {
           try {
-            doc.addImage(tesoureiroSignatureUrl, "PNG", 135, sigY1 - 13, 40, 12, undefined, "FAST");
+            doc.addImage(tesoureiroSignatureUrl, resolveSigFmt(tesoureiroSignatureUrl), 135, sigY1 - 13, 40, 12, undefined, "FAST");
           } catch {}
         }
 
@@ -493,7 +500,7 @@ export function BalanceteMensalModal({
           // Conselheiro 1
           if (conselhoFiscal1SignatureUrl && conselhoFiscal1SignatureUrl.startsWith("data:image")) {
             try {
-              doc.addImage(conselhoFiscal1SignatureUrl, "PNG", 25, sigY3 - 10, 32, 9, undefined, "FAST");
+              doc.addImage(conselhoFiscal1SignatureUrl, resolveSigFmt(conselhoFiscal1SignatureUrl), 25, sigY3 - 10, 32, 9, undefined, "FAST");
             } catch {}
           }
           doc.line(16, sigY3, 68, sigY3);
@@ -507,7 +514,7 @@ export function BalanceteMensalModal({
           // Conselheiro 2
           if (conselhoFiscal2SignatureUrl && conselhoFiscal2SignatureUrl.startsWith("data:image")) {
             try {
-              doc.addImage(conselhoFiscal2SignatureUrl, "PNG", 89, sigY3 - 10, 32, 9, undefined, "FAST");
+              doc.addImage(conselhoFiscal2SignatureUrl, resolveSigFmt(conselhoFiscal2SignatureUrl), 89, sigY3 - 10, 32, 9, undefined, "FAST");
             } catch {}
           }
           doc.line(79, sigY3, 131, sigY3);
@@ -521,7 +528,7 @@ export function BalanceteMensalModal({
           // Conselheiro 3
           if (conselhoFiscal3SignatureUrl && conselhoFiscal3SignatureUrl.startsWith("data:image")) {
             try {
-              doc.addImage(conselhoFiscal3SignatureUrl, "PNG", 152, sigY3 - 10, 32, 9, undefined, "FAST");
+              doc.addImage(conselhoFiscal3SignatureUrl, resolveSigFmt(conselhoFiscal3SignatureUrl), 152, sigY3 - 10, 32, 9, undefined, "FAST");
             } catch {}
           }
           doc.line(142, sigY3, 194, sigY3);
