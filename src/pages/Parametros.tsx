@@ -1018,7 +1018,7 @@ export function Parametros() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => navigate("/configuracoes?tab=geral")}
+                  onClick={() => navigate("/paletas-cores")}
                   className="shrink-0 border-purple-300 dark:border-purple-800 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-950/40 font-semibold text-xs"
                 >
                   <Sparkles className="mr-1.5 h-3.5 w-3.5 text-purple-600" />

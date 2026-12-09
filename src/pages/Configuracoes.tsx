@@ -32,7 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { DigitalSignatureField } from "@/components/common/DigitalSignatureField";
 import { useAuth, UserPermissions, ROLE_PRESET_PERMISSIONS } from "@/contexts/AuthContext";
 import { useBranch, Branch } from "@/contexts/BranchContext";
@@ -112,17 +112,23 @@ export function Configuracoes() {
   const [userModalSignatureUrl, setUserModalSignatureUrl] = useState<string>("");
   const [userModalSignatureFileName, setUserModalSignatureFileName] = useState<string>("");
 
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const validConfigTabs = ["users", "filiais", "email", "assinaturas", "backup", "integrations", "audit"];
   const [selectedConfigTab, setSelectedConfigTab] = useState(() => {
-    return searchParams.get("tab") || "users";
+    const initial = searchParams.get("tab") || "users";
+    return validConfigTabs.includes(initial) ? initial : "users";
   });
 
   useEffect(() => {
     const t = searchParams.get("tab");
-    if (t) {
-      setSelectedConfigTab(t === "cores" || t === "aparencia" ? "geral" : t);
+    if (!t) return;
+    if (t === "geral" || t === "cores" || t === "aparencia") {
+      navigate("/paletas-cores", { replace: true });
+      return;
     }
-  }, [searchParams]);
+    setSelectedConfigTab(validConfigTabs.includes(t) ? t : "users");
+  }, [searchParams, navigate]);
 
   // Branch states
   const [isBranchModalOpen, setIsBranchModalOpen] = useState(false);
